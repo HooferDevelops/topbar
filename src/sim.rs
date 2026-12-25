@@ -13,6 +13,7 @@
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
 //!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
 //!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
+//!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
 use crate::gfx::target::TextureTarget;
@@ -249,6 +250,17 @@ pub fn run(script: &str) -> Result<()> {
             }
             "cpu" => system::demo_step(&mut sim.app.s.sys, n[0]),
             "battery" if a == "off" => sim.app.s.sys.battery = None,
+            "drag" => {
+                use stash::StashKind::*;
+                sim.app.s.stash.over = [("file", File), ("image", Image), ("link", Link), ("text", Text)].into_iter().find(|k| k.0 == a).map(|k| k.1);
+            }
+            "drop" => {
+                sim.app.s.stash.over = None;
+                match a.strip_prefix("text ") {
+                    Some(t) => stash::drop_text(&mut sim.app.s, t.into()),
+                    None => stash::drop_files(&mut sim.app.s, a.split('|').map(|p| p.trim().into()).collect()),
+                }
+            }
             "battery" => sim.app.s.sys.battery.get_or_insert_default().percent = n[0] as u8,
             "charging" => {
                 let b = sim.app.s.sys.battery.get_or_insert_default();
