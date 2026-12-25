@@ -1,0 +1,15 @@
+# Topbar v0.1.0
+services:
+  updates:
+    image: ghcr.io/hooferdevelops/topbar-updates@sha256:69973b649d624f2d2ae2b6530cc3d6f15986e33be5009e8be163ae75ac39011c
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    pids_limit: 32
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:${TOPBAR_PORT:-8787}:8080"
