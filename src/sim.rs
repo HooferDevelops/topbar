@@ -11,6 +11,7 @@
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
+//!   apps N | apps flash|open|focus|close|unpin|add ID
 //!   timer SECS | ring | focus on|off | battery PCT | charging on|off | now HH:MM
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
@@ -213,6 +214,7 @@ pub fn run(script: &str) -> Result<()> {
                 sim.app.s.notes.popup = Some((note, t + 5.0));
             }
             "code" => sim.app.s.notes.code = Some(notifications::Code { code: a, app: "Messages".into(), from: t, until: t + 30.0 }),
+            "apps" => apps::sim(&mut sim.app.s, &a),
             "osd" => {
                 let kind = if a.starts_with("br") {
                     OsdKind::Brightness

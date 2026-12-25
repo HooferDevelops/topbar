@@ -1,22 +1,506 @@
-use super::Pill;
-use crate::gfx::T;
+use super::preview::{Link, Preview};
+use super::{H, Pill};
+use crate::gfx::{Layer, T, icons};
 use crate::island::Panel;
+use crate::services::apps::{AppCmd, AppItem, CMD};
 use crate::state::State;
 use crate::ui::*;
+use std::cell::{Cell as Shared, RefCell};
+use std::rc::Rc;
 
+/// Windows logo, pinned apps and open windows.
 #[derive(Default)]
-pub struct AppsPill;
+pub struct AppsPill {
+    cells: Vec<Cell>,
+    started: bool,
+    scroll: Anim,
+    /// Edges of the bar under the focused app, from its centre; they move at different speeds.
+    bar: [Anim; 2],
+    bar_x: f32,
+    bar_on: Anim,
+    focused: String,
+    drag: Option<Drag>,
+    /// The mouse button going up now ends a drag, not a click.
+    dropped: bool,
+    hover: Hover,
+    link: Rc<RefCell<Link>>,
+    pins: Vec<String>,
+}
 
-const T1: T = T::new(15.0).semibold().tabular();
+/// An app on screen, including while it fades out.
+struct Cell {
+    item: AppItem,
+    /// Centre, from the start of the strip.
+    x: Anim,
+    on: Anim,
+    gone: bool,
+    /// Started at; hops until a window shows up.
+    bounce: Option<f64>,
+    flash: Option<f64>,
+}
+struct Drag {
+    id: String,
+    /// Pointer to icon centre.
+    off: f32,
+    to: usize,
+}
+#[derive(Default)]
+struct Hover {
+    id: String,
+    since: f64,
+    /// The user clicked: no preview until the pointer moves to another app.
+    done: bool,
+}
 
-impl Pill for AppsPill {
-    fn width(&mut self, ui: &mut Ui, _s: &State) -> f32 {
-        24.0 + ui.text_w("apps", T1)
+const PITCH: f32 = 33.4;
+const ICON: f32 = 23.5;
+const LOGO: f32 = 19.5;
+/// Pill edge to the centre of the first and last icon.
+const EDGE: f32 = 21.5;
+/// Icons sit slightly above the middle to leave room for the dots.
+const ICON_Y: f32 = 16.3;
+const DOT_Y: f32 = 30.2;
+/// Half the island's width while it shows the clock.
+const ISLAND: f32 = 90.0;
+const HOP: f64 = 0.52;
+const LETTER: T = T::new(12.0).bold().center();
+
+thread_local! {
+    static ROOM: Shared<f32> = const { Shared::new(f32::INFINITY) };
+}
+/// The bar reports how wide this pill and half the island may be together.
+pub fn fit(room: f32) {
+    ROOM.set(room);
+}
+
+/// Width of the part that holds the apps.
+fn strip_w(n: usize) -> f32 {
+    let most = ((ROOM.get() - ISLAND - EDGE * 2.0) / PITCH).max(6.4);
+    let n = n as f32;
+    // A cut-off icon at the end shows that there is more.
+    if n <= most { n * PITCH } else { ((most - 0.39).floor() + 0.4) * PITCH }
+}
+
+impl AppsPill {
+    fn sync(&mut self, ui: &mut Ui, s: &State) {
+        let now = s.time;
+        for c in &mut self.cells {
+            c.gone = true;
+        }
+        for (i, it) in s.apps.items.iter().enumerate() {
+            let at = i as f32 * PITCH;
+            let k = match self.cells.iter().position(|c| c.item.id == it.id) {
+                Some(k) => k,
+                None => {
+                    let on = Anim::at(if self.started { 0.0 } else { 1.0 });
+                    self.cells.push(Cell { item: AppItem::default(), x: Anim::at(at), on, gone: false, bounce: None, flash: None });
+                    self.cells.len() - 1
+                }
+            };
+            let c = &mut self.cells[k];
+            c.gone = false;
+            if c.item != *it {
+                c.item = it.clone();
+            }
+            c.flash = it.flashing.then(|| c.flash.unwrap_or(now));
+            c.x.target = at;
+        }
+        self.started |= !s.apps.items.is_empty();
+        // While dragging, the others make room where the icon would land.
+        if let Some(d) = &self.drag {
+            let order = reordered(&s.apps.items, &d.id, d.to);
+            for c in &mut self.cells {
+                if let Some(i) = order.iter().position(|id| *id == c.item.id) {
+                    c.x.target = i as f32 * PITCH;
+                }
+            }
+        }
+        for c in &mut self.cells {
+            if self.drag.as_ref().is_none_or(|d| d.id != c.item.id) {
+                c.x.step(c.x.target, Spring::SNAPPY, ui.dt);
+            }
+            c.on.step(!c.gone as u8 as f32, if c.gone { Spring::QUICK } else { Spring::BOUNCY }, ui.dt);
+            if !(c.on.settled() && c.x.settled()) {
+                ui.repaint();
+            }
+        }
+        self.cells.retain(|c| !(c.gone && c.on.v < 0.02));
+
+        if self.pins != s.cfg.launcher.pinned {
+            self.pins = s.cfg.launcher.pinned.clone();
+            CMD.send(AppCmd::Refresh);
+        }
     }
-    fn ui(&mut self, ui: &mut Ui, r: Rect, _s: &mut State) {
-        if ui.interact("open", r).clicked {
+
+    fn logo(&mut self, ui: &mut Ui, r: Rect) {
+        let q = ui.interact("logo", rect(r.x, r.y, EDGE + PITCH * 0.5, r.h));
+        if q.clicked {
             ui.cmd(Cmd::Toggle(Panel::Launcher));
         }
-        ui.text(r, "apps", T1.center());
+        let size = LOGO * (1.0 + 0.08 * q.hover_t - 0.12 * q.press_t);
+        let l = rect(r.x + EDGE - size * 0.5, r.y + ICON_Y - size * 0.5 - q.hover_t, size, size);
+        let half = (size - 1.0) * 0.5;
+        for (x, y) in [(l.x, l.y), (l.x + half + 1.0, l.y), (l.x, l.y + half + 1.0), (l.x + half + 1.0, l.y + half + 1.0)] {
+            ui.fill_gradient(rect(x, y, half, half), 0.8, (l.x, l.y), (l.right(), l.bottom()), &[(0.0, hex(0x7AD6FF)), (0.5, hex(0x3FA9F0)), (1.0, hex(0x1B74D8))]);
+        }
+    }
+
+    /// Scroll offset, kept in range and towards whatever should be seen.
+    fn scroll(&mut self, ui: &mut Ui, strip: Rect, area: Rect, n: usize) -> f32 {
+        let max = (n as f32 * PITCH - strip.w).max(0.0);
+        let mut t = self.scroll.target;
+        if max > 0.0 && ui.enabled() && ui.input.mouse.is_some_and(|(x, y)| area.contains(x, y)) {
+            t -= std::mem::take(&mut ui.input.wheel) * PITCH * 2.0;
+        }
+        if let (Some(_), Some((x, _))) = (&self.drag, ui.input.mouse) {
+            let out = (x - strip.right() + PITCH * 0.5).max(0.0) - (strip.x + PITCH * 0.5 - x).max(0.0);
+            t += out.clamp(-PITCH, PITCH) * 8.0 * ui.dt;
+        }
+        let f = self.cells.iter().find(|c| c.item.focused && !c.gone);
+        if let Some(c) = f
+            && c.item.id != self.focused
+        {
+            let x = c.x.target;
+            t = if x < t {
+                x
+            } else if x + PITCH > t + strip.w {
+                x + PITCH - strip.w
+            } else {
+                t
+            };
+        }
+        self.scroll.step(t.clamp(0.0, max), Spring { response: 0.22, damping: 1.0 }, ui.dt);
+        if !self.scroll.settled() {
+            ui.repaint();
+        }
+        self.scroll.v
+    }
+
+    /// Follows a pressed icon and drops it in its new place.
+    fn dragging(&mut self, ui: &mut Ui, s: &mut State, x0: f32) {
+        let Some(d) = &mut self.drag else { return };
+        let Some(c) = self.cells.iter_mut().find(|c| c.item.id == d.id && !c.gone) else {
+            self.drag = None;
+            return;
+        };
+        let pins = s.apps.items.iter().filter(|a| a.pinned).count();
+        let (lo, hi) = if c.item.pinned { (0, pins.max(1) - 1) } else { (pins, s.apps.items.len().max(1) - 1) };
+        if let Some((mx, _)) = ui.input.mouse {
+            let (lo, hi) = (lo as f32 * PITCH, hi as f32 * PITCH);
+            // Resists being pulled out of its part of the list.
+            let x = mx - d.off - x0;
+            let over = x - x.clamp(lo, hi);
+            c.x.jump(x - over + over.signum() * 8.0 * (1.0 - (-over.abs() / 40.0).exp()));
+        }
+        d.to = ((c.x.v / PITCH).round().max(0.0) as usize).clamp(lo, hi);
+        if ui.input.down[0] {
+            return;
+        }
+        let (id, to) = (d.id.clone(), d.to);
+        self.drag = None;
+        if let Some(from) = s.apps.items.iter().position(|a| a.id == id)
+            && from != to
+        {
+            let it = s.apps.items.remove(from);
+            s.apps.items.insert(to, it);
+            CMD.send(AppCmd::Move(id, to));
+        }
+        ui.repaint();
+    }
+
+    fn run(&mut self, ui: &mut Ui, i: usize, now: f64, cmd: AppCmd) {
+        if matches!(cmd, AppCmd::NewInstance(_)) || self.cells[i].item.windows.is_empty() {
+            self.cells[i].bounce = Some(now);
+        }
+        CMD.send(cmd);
+        self.hover.done = true;
+        if self.link.borrow().open {
+            ui.cmd(Cmd::ClosePopover);
+        }
+    }
+
+    fn cell(&mut self, ui: &mut Ui, i: usize, r: Rect, x0: f32, s: &State) {
+        let now = s.time;
+        let c = &self.cells[i];
+        let id = c.item.id.clone();
+        let cx = x0 + c.x.v;
+        let area = rect(cx - PITCH * 0.5, r.y, PITCH, r.h);
+        let q = if c.gone { Response::default() } else { ui.interact(("app", &id), area) };
+
+        if q.held && self.drag.is_none() && q.drag.0.abs() > 6.0 {
+            let mx = ui.input.mouse.map_or(cx, |m| m.0);
+            self.drag = Some(Drag { id: id.clone(), off: mx - q.drag.0 - cx, to: i });
+            self.hover.done = true;
+            if self.link.borrow().open {
+                ui.cmd(Cmd::ClosePopover);
+            }
+        }
+        let dragged = self.drag.as_ref().is_some_and(|d| d.id == id);
+
+        if q.clicked && self.drag.is_none() && !self.dropped {
+            let n = self.cells[i].item.windows.len();
+            if ui.input.shift {
+                self.run(ui, i, now, if ui.input.ctrl { AppCmd::RunAsAdmin(id.clone()) } else { AppCmd::NewInstance(id.clone()) });
+            } else if n > 1 && !ui.input.ctrl {
+                self.hover.done = true;
+                let again = self.link.borrow().pressed_open;
+                if !again {
+                    self.show_preview(ui, &id, area, true);
+                }
+            } else {
+                self.run(ui, i, now, AppCmd::Activate(id.clone()));
+            }
+        }
+        if q.pressed {
+            // A press outside closes a clicked-open list; the release must not open it again.
+            let mut l = self.link.borrow_mut();
+            l.pressed_open = l.open && l.sticky && l.app == id;
+        }
+        if q.middle_clicked {
+            self.run(ui, i, now, AppCmd::NewInstance(id.clone()));
+        }
+        if q.right_clicked {
+            self.hover.done = true;
+            ui.cmd(Cmd::Popover(area, menu(&self.cells[i].item)));
+        }
+        if q.hovered && self.drag.is_none() {
+            self.hovering(ui, i, area, now);
+        }
+        if self.link.borrow().app == id {
+            self.link.borrow_mut().anchor = area;
+        }
+
+        // ---- drawing ----
+        let up = ui.spring(("lift", &id), dragged as u8 as f32, Spring::SNAPPY);
+        let c = &mut self.cells[i];
+        let hop = c.bounce.map_or(0.0, |t0| {
+            let n = (now - t0) / HOP;
+            let end = if c.item.windows.is_empty() { 6.0 } else { 1.0 };
+            if n >= end && (n >= 6.0 || n.fract() < 0.12) {
+                c.bounce = None;
+                return 0.0;
+            }
+            ui.repaint();
+            (n.fract() * std::f64::consts::PI).sin() as f32 * (1.0 - 0.10 * n as f32)
+        });
+        let on = c.on.v.max(0.0);
+        let hover = if self.drag.is_some() { 0.0 } else { q.hover_t };
+        let k = (1.0 + 0.09 * hover - 0.13 * q.press_t * (1.0 - up) + 0.12 * up) * (0.4 + 0.6 * on);
+        let size = ICON * k;
+        let at = rect(cx - size * 0.5, r.y + ICON_Y - size * 0.5 - 1.2 * hover - 4.2 * hop, size, size);
+        let alpha = on.min(1.0);
+        let pulse = c.flash.map_or(0.0, |t0| {
+            let t = (now - t0) as f32;
+            if t > 8.0 {
+                return 0.75;
+            }
+            ui.repaint_after(1.0 / 60.0);
+            0.6 - 0.4 * (t * 5.2).cos()
+        });
+        let warn = ui.theme.warn;
+        if pulse > 0.0 {
+            ui.fill(rect(cx, r.y, 0.0, 0.0).union(&area.center(PITCH - 3.0, r.h - 6.0)), 9.0, warn.alpha(0.26 * pulse * alpha));
+        }
+        let t = ui.toggle_t(("icon", &id), c.item.icon.is_some());
+        if t < 1.0 {
+            let letter = c.item.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            ui.fill(at.inset(1.5), 6.0, white(0.14 * alpha * (1.0 - t)));
+            ui.text(at, &letter, LETTER.color(white(0.8 * alpha * (1.0 - t))));
+        }
+        if let Some(img) = &c.item.icon {
+            ui.image_fit(img, at, alpha * t);
+        }
+        // The dot gives way to the bar when the app is focused.
+        let running = ui.spring(("run", &id), !c.item.windows.is_empty() as u8 as f32, Spring::SNAPPY).clamp(0.0, 1.0);
+        let hidden = c.item.windows.iter().all(|w| w.minimized);
+        let dim = ui.toggle_t(("dim", &id), hidden);
+        let f = ui.toggle_t(("focused", &id), c.item.focused);
+        let dot = rect(cx, r.y + DOT_Y, 0.0, 0.0).center(4.0 * running, 3.0 * running);
+        let color = white(lerp(0.62, 0.34, dim)).mix(warn, if pulse > 0.0 { 1.0 } else { 0.0 });
+        ui.fill(dot, 1.5, color.fade(alpha * (1.0 - f)));
+    }
+
+    /// Opens the preview after a moment; while one is open, moves it along at once.
+    fn hovering(&mut self, ui: &mut Ui, i: usize, area: Rect, now: f64) {
+        let it = &self.cells[i].item;
+        if self.hover.id != it.id {
+            self.hover = Hover { id: it.id.clone(), since: now, done: false };
+        }
+        let (open, sticky, same) = {
+            let l = self.link.borrow();
+            (l.open, l.sticky, l.app == it.id)
+        };
+        if self.hover.done || ui.input.down[0] || (open && (sticky || same)) {
+            return;
+        }
+        let wait = if ui.input.drag_over {
+            0.5
+        } else if open {
+            0.07
+        } else {
+            0.4
+        } - (now - self.hover.since);
+        if wait > 0.0 {
+            return ui.repaint_after(wait);
+        }
+        self.hover.done = true;
+        // Holding a file over an app brings it up, so that the file can be dropped there.
+        if ui.input.drag_over {
+            match it.windows.as_slice() {
+                [] => return,
+                [w] => return CMD.send(AppCmd::Focus(w.hwnd)),
+                _ => {}
+            }
+        }
+        let id = it.id.clone();
+        self.show_preview(ui, &id, area, false);
+    }
+
+    fn show_preview(&mut self, ui: &mut Ui, id: &str, anchor: Rect, sticky: bool) {
+        let mut l = self.link.borrow_mut();
+        l.app = id.into();
+        l.anchor = anchor;
+        l.sticky = sticky;
+        if l.open {
+            ui.repaint();
+        } else {
+            drop(l);
+            ui.cmd(Cmd::Popover(anchor, Box::new(Preview::new(self.link.clone()))));
+        }
+    }
+
+    /// The bar under the focused app slides from one app to the next.
+    fn focus_bar(&mut self, ui: &mut Ui, r: Rect, x0: f32) {
+        let f = self.cells.iter().find(|c| c.item.focused && !c.gone);
+        if let Some(c) = f {
+            if c.item.id != self.focused {
+                let from = if self.bar_on.v < 0.05 { 0.0 } else { self.bar_x - c.x.v };
+                self.bar.iter_mut().for_each(|b| b.v += from);
+                if self.bar_on.v < 0.05 {
+                    self.bar = [Anim::at(-2.0), Anim::at(2.0)];
+                }
+            }
+            self.bar_x = c.x.v;
+            let (fast, slow) = (Spring { response: 0.22, damping: 0.95 }, Spring { response: 0.36, damping: 0.92 });
+            let right = self.bar[0].v + self.bar[1].v < 0.0;
+            self.bar[0].step(-7.0, if right { slow } else { fast }, ui.dt);
+            self.bar[1].step(7.0, if right { fast } else { slow }, ui.dt);
+        }
+        self.focused = f.map(|c| c.item.id.clone()).unwrap_or_default();
+        self.bar_on.step(!self.focused.is_empty() as u8 as f32, Spring::SNAPPY, ui.dt);
+        if !(self.bar_on.settled() && self.bar[0].settled() && self.bar[1].settled()) {
+            ui.repaint();
+        }
+        let k = self.bar_on.v.clamp(0.0, 1.0);
+        let (a, b) = (self.bar_x + self.bar[0].v, self.bar_x + self.bar[1].v);
+        ui.fill(rect(x0 + (a + b) * 0.5, r.y + DOT_Y, 0.0, 0.0).center((b - a).max(4.0), 3.0), 1.5, ui.theme.strong.fade(k));
+    }
+}
+
+/// Ids with `id` moved to position `to`.
+fn reordered<'a>(items: &'a [AppItem], id: &str, to: usize) -> Vec<&'a str> {
+    let mut v: Vec<&str> = items.iter().map(|a| a.id.as_str()).collect();
+    if let Some(i) = v.iter().position(|x| *x == id) {
+        let x = v.remove(i);
+        v.insert(to.min(v.len()), x);
+    }
+    v
+}
+
+fn menu(a: &AppItem) -> Box<Menu> {
+    let send = |f: fn(String) -> AppCmd| {
+        let id = a.id.clone();
+        move |_: &mut Ui, _: &mut State| CMD.send(f(id.clone()))
+    };
+    let n = a.windows.len();
+    let mut v: Vec<Item> = vec![];
+    for w in a.windows.iter().take(10) {
+        let h = w.hwnd;
+        let title = if w.title.is_empty() { &a.name } else { &w.title };
+        v.push(Item::new("", title, move |_, _| CMD.send(AppCmd::Focus(h))).icon(a.icon.clone()));
+    }
+    if n > 0 {
+        v.push(Item::separator());
+    }
+    v.push(Item::new(if n > 0 { icons::NEW_WINDOW } else { icons::OPEN }, if n > 0 { "New window" } else { "Open" }, send(AppCmd::NewInstance)));
+    if a.can_elevate {
+        v.push(Item::new(icons::ADMIN, "Run as administrator", send(AppCmd::RunAsAdmin)));
+    }
+    v.push(if a.pinned { Item::new(icons::UNPIN, "Unpin", send(AppCmd::Unpin)) } else { Item::new(icons::PIN, "Pin", send(AppCmd::Pin)) });
+    if n > 0 {
+        v.push(Item::separator());
+        v.push(Item::new(icons::CLOSE, if n > 1 { "Close all" } else { "Close" }, send(AppCmd::CloseAll)).danger());
+    }
+    Menu::new(v)
+}
+
+impl Pill for AppsPill {
+    fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
+        self.sync(ui, s);
+        EDGE * 2.0 + strip_w(s.apps.items.len())
+    }
+
+    fn ui(&mut self, ui: &mut Ui, mut r: Rect, s: &mut State) {
+        // While the pill changes width, stay with its left edge instead of its centre.
+        if let Some(c) = ui.clip_rect() {
+            r.x = c.x;
+        }
+        self.logo(ui, r);
+        let n = s.apps.items.len();
+        let strip = rect(r.x + EDGE + PITCH * 0.5, r.y, strip_w(n), r.h);
+        let scroll = self.scroll(ui, strip, r, n);
+        // Centre of the first app.
+        let x0 = strip.x + PITCH * 0.5 - scroll;
+        self.dropped = self.drag.is_some();
+        self.dragging(ui, s, x0);
+
+        let max = (n as f32 * PITCH - strip.w).max(0.0);
+        let fade = |v: f32| (v / 12.0).clamp(0.0, 1.0) * 16.0;
+        // Room for the last icon to grow, and for the pill's rounded end.
+        let view = rect(strip.x - 1.0, r.y - 2.0, strip.w + EDGE - PITCH * 0.5 + 1.0, H + 4.0);
+        let l = Layer { clip: (max > 0.0).then_some((view, 0.0)), fade_x: (max > 0.0).then_some((view, fade(scroll), fade(max - scroll) * 1.5)), ..Default::default() };
+        ui.layer(l, |ui| {
+            let top = self.drag.as_ref().map(|d| d.id.clone());
+            let mut order: Vec<usize> = (0..self.cells.len()).collect();
+            order.sort_by_key(|i| top.as_ref() == Some(&self.cells[*i].item.id));
+            for i in order {
+                self.cell(ui, i, r, x0, s);
+            }
+            self.focus_bar(ui, r, x0);
+        });
+        if !self.cells.iter().any(|c| c.item.id == self.hover.id) {
+            self.hover = Hover::default();
+        }
+        let away = ui.input.mouse.is_none_or(|(x, y)| !strip.contains(x, y));
+        if away && self.drag.is_none() {
+            self.hover = Hover::default();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_moves_one_app() {
+        let items: Vec<AppItem> = ["a", "b", "c", "d"].iter().map(|i| AppItem { id: i.to_string(), ..Default::default() }).collect();
+        assert_eq!(reordered(&items, "a", 2), ["b", "c", "a", "d"]);
+        assert_eq!(reordered(&items, "d", 0), ["d", "a", "b", "c"]);
+        assert_eq!(reordered(&items, "b", 9), ["a", "c", "d", "b"]);
+        assert_eq!(reordered(&items, "x", 1), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn strip_is_capped_with_a_cut_icon() {
+        fit(f32::INFINITY);
+        assert_eq!(strip_w(30), 30.0 * PITCH);
+        fit(0.0);
+        assert_eq!(strip_w(6), 6.0 * PITCH);
+        assert!((strip_w(30) / PITCH - 6.4).abs() < 0.01);
+        fit(ISLAND + EDGE * 2.0 + 10.2 * PITCH);
+        assert_eq!(strip_w(10), 10.0 * PITCH);
+        assert!((strip_w(30) / PITCH - 9.4).abs() < 0.01);
+        fit(f32::INFINITY);
     }
 }

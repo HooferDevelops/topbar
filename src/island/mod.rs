@@ -110,6 +110,14 @@ pub trait View {
     fn glow(&self, _s: &State) -> Option<Glow> {
         None
     }
+    /// A popover shown on hover: takes no focus and never replaces one the user opened.
+    fn passive(&self) -> bool {
+        false
+    }
+    /// Lets a popover move to another anchor while it is open.
+    fn anchor(&self) -> Option<Rect> {
+        None
+    }
 }
 
 /// Something the collapsed island can show.
@@ -172,6 +180,7 @@ pub struct Island {
 
 struct Popover {
     anchor: Rect,
+    x: Anim,
     view: Box<dyn View>,
     on: Anim,
     w: Anim,
@@ -213,6 +222,10 @@ impl Island {
     }
     pub fn has_popover(&self) -> bool {
         self.popover.as_ref().is_some_and(|p| !p.closing)
+    }
+    /// Something is open that should get keys.
+    pub fn wants_focus(&self) -> bool {
+        self.is_open() || self.popover.as_ref().is_some_and(|p| !p.closing && !p.view.passive())
     }
     pub fn panel(&self) -> Option<Panel> {
         self.open
@@ -262,9 +275,12 @@ impl Island {
         }
     }
     pub fn show_popover(&mut self, anchor: Rect, mut view: Box<dyn View>, ui: &mut Ui, s: &mut State) {
+        if view.passive() && self.wants_focus() {
+            return;
+        }
         view.open(ui, s);
         let (w, h) = view.size(ui, s);
-        self.popover = Some(Popover { anchor, view, on: Anim::at(0.0), w: Anim::at(w), h: Anim::at(h), target: Rect::default(), now: Rect::default(), closing: false });
+        self.popover = Some(Popover { anchor, x: Anim::at(anchor.cx()), view, on: Anim::at(0.0), w: Anim::at(w), h: Anim::at(h), target: Rect::default(), now: Rect::default(), closing: false });
         ui.repaint();
     }
     pub fn close_popover(&mut self, ui: &mut Ui) {
@@ -365,7 +381,9 @@ impl Island {
         p.on.step(!p.closing as u8 as f32, if p.closing { Spring::QUICK } else { Spring::SNAPPY }, ui.dt);
         p.w.step(w, Spring::SNAPPY, ui.dt);
         p.h.step(h, Spring::SNAPPY, ui.dt);
-        if !(p.on.settled() && p.w.settled() && p.h.settled()) {
+        p.anchor = p.view.anchor().unwrap_or(p.anchor);
+        p.x.step(p.anchor.cx(), Spring::SNAPPY, ui.dt);
+        if !(p.on.settled() && p.w.settled() && p.h.settled() && p.x.settled()) {
             ui.repaint();
         }
         if p.closing && p.on.v < 0.02 {
@@ -373,10 +391,10 @@ impl Island {
             return;
         }
         let y = p.anchor.bottom().max(TOP + H) + 8.0;
-        let place = |w: f32, h: f32| rect((p.anchor.cx() - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
-        p.target = place(w, h);
+        let place = |cx: f32, w: f32, h: f32| rect((cx - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
+        p.target = place(p.anchor.cx(), w, h);
         let k = p.on.v;
-        let full = place(p.w.v, p.h.v);
+        let full = place(p.x.v, p.w.v, p.h.v);
         let sc = 0.90 + 0.10 * k;
         p.now = rect(full.cx() - full.w * sc * 0.5, full.y - (1.0 - k) * 8.0, full.w * sc, full.h * sc);
         let th = ui.theme;
@@ -475,7 +493,11 @@ impl Island {
     pub fn press_outside(&mut self, ui: &mut Ui, s: &mut State, on_bar: bool) {
         let Some((x, y)) = ui.input.mouse else { return };
         if self.has_popover() && !self.popover.as_ref().unwrap().target.contains(x, y) {
-            self.close_popover(ui);
+            let p = self.popover.as_ref().unwrap();
+            // The icon under a hover popover decides itself what a click on it does.
+            if !(p.view.passive() && p.anchor.contains(x, y) && ui.input.pressed[0]) {
+                self.close_popover(ui);
+            }
         } else if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
             self.close(ui, s);
         }
