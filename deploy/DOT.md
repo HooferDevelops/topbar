@@ -17,7 +17,7 @@ Do not request passwords, private keys, tokens or recovery codes in chat. Hand c
 ## 1. Prepare the repository
 
 1. Confirm the GitHub owner and repository. If it does not exist, offer to create an empty private repository with no initial files. Check that the plan supports active tag rulesets and environment secrets. If those controls are unavailable, tell me which one is missing and pause the release. Keep the repository private.
-2. Verify that the remote host is Linux amd64 Docker Standalone. Identify how the HTTPS proxy reaches services. The default template binds only to `127.0.0.1:8787` on the server. If the proxy runs in a separate container, tell me its private network name before the first tag so I can adapt the template and the CI smoke test. Never open port 8787 to the internet.
+2. Verify that the remote host is Linux amd64 Docker Standalone. Reuse the existing `topbar-updates_default` network. For a fresh install only, create that bridge network in Portainer if missing. Verify that both the `updates` service and a containerized `cloudflared` belong to that network after deployment. Use `http://updates:8080` from the tunnel container or `http://127.0.0.1:8787` for a host proxy. Never open port 8787 to the internet.
 3. Ask me to push the reviewed source to `main` if it is missing. Another agent is editing my local checkout. Leave local Git files and all pushing to me. Check that `.github/workflows/build.yml`, `deploy/release.mjs`, `deploy/advance.mjs`, `deploy/compose.yaml` and `src/services/update.rs` exist on GitHub. Check that the main branch build succeeds.
 
 ## 2. Configure GitHub protections

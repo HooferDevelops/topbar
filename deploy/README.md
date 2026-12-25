@@ -17,7 +17,9 @@ Use this mode if you are the only writer. **One setup confirmation enables autom
 
 ### Subsequent releases
 
-Increase the package version in `Cargo.toml` (for example, `0.1.0` to `0.1.1`), update `Cargo.lock` with `cargo check` and push your changes to `main` from the same GitHub account. No tag, local signing or approval step is needed. The workflow builds and tests on Windows, checks the latest commit and deployed version, signs in a separate Linux job, publishes a tested image and advances `topbar-deploy`. Portainer polls that branch. Same or older versions skip publication. The **sign** job is for protected tags and will appear skipped. If you need to retry after a failure, run **Actions → build → Run workflow** on `main`.
+Increase the package version in `Cargo.toml` (for example, `0.1.0` to `0.1.1`), update `Cargo.lock` with `cargo check` and push your changes to `main` from the same GitHub account. No tag, local signing or approval step is needed. The workflow builds and tests on Windows, checks the latest commit and deployed version, signs in a separate Linux job, publishes a tested image and advances `topbar-deploy`. Portainer polls that branch. The **sign** job is for protected tags and will appear skipped. If you need to retry after a failure, run **Actions → build → Run workflow** on `main`.
+
+For a Compose-only change on `main`, the automatic workflow tests the existing pinned image against the new template and refreshes `topbar-deploy` at the same app version. No new binary is signed or published. Older versions and unchanged templates are skipped.
 
 ### How private automatic signing works
 
@@ -64,7 +66,7 @@ The [workflow](../.github/workflows/build.yml) tests branch pushes and pull requ
 
 Choose a stable hostname that you control, such as `updates.example.com`. The app uses HTTPS on port 443. Anyone who can reach that host can download the two update files, even with a private GitHub repository. Use private DNS and a trusted HTTPS certificate on a restricted network if only your devices should reach them.
 
-The default stack assumes a Linux amd64 Docker Standalone server and a reverse proxy **on the host**. If Nginx Proxy Manager, Traefik or another proxy runs in a separate container, plan the shared private network before publishing. Its own loopback address will not reach the host service. The GitHub smoke test must still reach the service on the runner's loopback address. No local Docker commands are required.
+The stack assumes a Linux amd64 Docker Standalone server with a bridge network named `topbar-updates_default`. The GitHub smoke test uses a temporary network on the runner and checks both loopback and service-name access. No local Docker commands are required.
 
 For the manual protected-tag instructions below, check that your GitHub plan supports [environment secrets](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) and [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). GitHub Free supports these controls on public repositories. For a private Free repository use the automatic mode above.
 
@@ -178,6 +180,10 @@ git push origin refs/tags/v0.1.0
 Check the four jobs in Actions. The first successful run creates the package and the deployment branch. Each subsequent release needs a higher version. Concurrent deployments use normal fast-forward Git pushes. If a newer release wins a race, leave the older one unpublished.
 
 ## 3. Connect Portainer
+
+In **Networks**, reuse `topbar-updates_default` on the remote server. For a fresh installation only, create a bridge network with this name before deploying. The stack declares it as [external](https://docs.docker.com/compose/how-tos/networking/#use-an-existing-external-network), so Compose attaches `updates` on each deployment and leaves the network in place when the stack is removed. If the network is missing, deployment fails.
+
+For a containerized Cloudflare Tunnel, verify both containers appear on that network and route the hostname to `http://updates:8080`. Keep the network in cloudflared's own stack definition as well if you recreate the tunnel container. Preserve its other networks. A host process can use `http://127.0.0.1:8787`. Test `/latest.json` through the tunnel since the container health check alone only tests loopback.
 
 Select the remote Docker Standalone environment in Portainer. There are two independent permissions. Skip each credential if its resource is public.
 

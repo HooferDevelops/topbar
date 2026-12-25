@@ -47,7 +47,45 @@ test('only a new version with a pinned image can advance the stack', t => {
     const compose = git('--git-dir=origin.git', 'show', 'topbar-deploy:compose.yaml');
     assert(compose.startsWith('# Topbar v0.10.0'));
     assert(compose.includes('image: ' + image) && compose.includes('127.0.0.1:'));
+    assert.match(compose, /^    networks:\n      - topbar\n\nnetworks:\n  topbar:\n    external: true\n    name: topbar-updates_default$/m);
     assert(!compose.includes('TOPBAR_IMAGE'));
+});
+
+test('a network change refreshes the current stack once without changing the signed release', t => {
+    const cwd = scratch(t);
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const image = 'ghcr.io/owner/topbar-updates@sha256:' + 'a'.repeat(64);
+    const tag = 'v0.1.0';
+    git('init', '--bare', 'origin.git');
+    git('init');
+    git('remote', 'add', 'origin', join(cwd, 'origin.git'));
+    writeFileSync(join(cwd, 'compose.yaml'), '# Topbar ' + tag + '\nservices:\n  updates:\n    image: ' + image + '\n');
+    git('add', 'compose.yaml');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-m', 'Previous deployment');
+    git('push', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/topbar-deploy');
+    const sha = git('rev-parse', 'HEAD');
+    const env = { ...process.env, GITHUB_SHA: sha, GITHUB_REPOSITORY: 'Owner/Topbar' };
+    const run = (...args) => execFileSync(process.execPath, [tool('advance'), ...args], {
+        cwd, encoding: 'utf8', stdio: 'pipe', env,
+    }).trim();
+    assert.equal(run(tag, '--auto'), 'refresh=' + image);
+    assert.throws(() => run(tag, image.replace('a'.repeat(64), 'b'.repeat(64)), '--refresh'));
+    assert.throws(() => run('v0.1.1', image, '--refresh'));
+    assert.throws(() => run('v0.0.9', image, '--refresh'));
+    env.GITHUB_REPOSITORY = 'Other/Topbar';
+    assert.throws(() => run(tag, '--auto'));
+    env.GITHUB_REPOSITORY = 'Owner/Topbar';
+    env.GITHUB_SHA = 'f'.repeat(40);
+    run(tag, image, '--refresh');
+    assert.equal(git('--git-dir=origin.git', 'rev-parse', 'topbar-deploy'), sha);
+    env.GITHUB_SHA = sha;
+    run(tag, image, '--refresh');
+    const deployed = git('--git-dir=origin.git', 'show', 'topbar-deploy:compose.yaml');
+    assert(deployed.startsWith('# Topbar v0.1.0\n'));
+    assert(deployed.includes('image: ' + image));
+    assert(deployed.includes('name: topbar-updates_default'));
+    assert.equal(git('--git-dir=origin.git', 'rev-parse', 'topbar-deploy^'), sha);
+    assert.equal(run(tag, '--auto'), '');
 });
 
 test('independent verification rejects a different tag, key or binary', t => {
