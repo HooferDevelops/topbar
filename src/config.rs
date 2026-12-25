@@ -203,6 +203,12 @@ fn set(c: Config, save: bool) {
     let c = Arc::new(c);
     *cell().write().unwrap() = c.clone();
     crate::bus::post(move |s| s.cfg = c);
+    HOOKS.lock().unwrap().iter().for_each(|f| f());
+}
+static HOOKS: std::sync::Mutex<Vec<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(vec![]);
+/// Calls `f` after every settings change, on the thread that made it. Keep it to a channel send.
+pub fn on_change(f: impl Fn() + Send + 'static) {
+    HOOKS.lock().unwrap().push(Box::new(f));
 }
 /// In-memory only; used by the simulator.
 pub fn set_for_sim(c: Config) {

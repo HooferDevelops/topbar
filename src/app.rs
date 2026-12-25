@@ -15,6 +15,8 @@ pub struct App {
     pub island: Island,
     shapes: Vec<Shape>,
     theme_key: (Option<Color>, String, f32),
+    /// Running palette crossfade: from, to, progress.
+    theme_fade: Option<(Theme, Theme, f32)>,
 }
 
 /// Requests the platform layer has to carry out.
@@ -26,26 +28,41 @@ pub enum Outside {
 
 impl App {
     pub fn new(gfx: Gfx, s: State) -> App {
-        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0) }
+        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0), theme_fade: None }
     }
 
     fn refresh_theme(&mut self) {
         let c = &self.s.cfg;
         let key = (self.s.wallpaper.color, c.accent.clone(), c.opacity);
         if key == self.theme_key {
+            if let Some((a, b, t)) = &mut self.theme_fade {
+                *t += self.ui.dt / 0.7;
+                self.ui.theme = a.mix(b, anim::ease_in_out(*t));
+                if *t >= 1.0 {
+                    self.theme_fade = None;
+                }
+                self.ui.repaint();
+            }
             return;
         }
         let fixed = c.accent.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).map(hex);
         let seed = fixed.or(self.s.wallpaper.color);
-        self.ui.theme = seed.map_or_else(Theme::default, |k| Theme::from_seed(k, c.opacity));
+        let new = seed.map_or_else(Theme::default, |k| Theme::from_seed(k, c.opacity));
+        let recolour = self.theme_key.2 >= 0.0 && (&key.0, &key.1) != (&self.theme_key.0, &self.theme_key.1);
+        self.theme_fade = recolour.then_some((self.ui.theme, new, 0.0));
+        if recolour {
+            self.ui.repaint();
+        } else {
+            self.ui.theme = new;
+        }
         self.theme_key = key;
     }
 
     /// Draws a frame. `bg` is only used by the simulator.
     pub fn frame(&mut self, sf: &Surface, scale: f32, dt: f32, bg: Option<&Image>) -> Result<Vec<Outside>> {
+        self.ui.begin_frame(dt);
         self.refresh_theme();
         let (ui, s) = (&mut self.ui, &mut self.s);
-        ui.begin_frame(dt);
         s.time = ui.time;
         s.screen.scale = scale;
         s.screen.w = sf.size.0 as f32 / scale;
