@@ -135,7 +135,7 @@ pub trait Compact {
 fn activities() -> Vec<Box<dyn Compact>> {
     vec![
         Box::new(timer::Ringing),
-        Box::new(notifications::CodeCompact),
+        Box::new(notifications::CodeCompact::default()),
         Box::new(notifications::NoteCompact::default()),
         Box::new(quick::OsdCompact),
         Box::new(timer::TimerCompact),
@@ -405,13 +405,18 @@ impl Island {
                     ui.cmd(Cmd::Open(p));
                 }
                 let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
+                let mut badge = false;
                 for j in i + 1..self.compact.len() {
                     if self.compact[j].active(s) && self.compact[i].height() > H {
                         let c = &mut self.compact[j];
                         if ui.scope(("compact", j), |ui| c.badge(ui, slot, s)) {
+                            badge = true;
                             break;
                         }
                     }
+                }
+                if live {
+                    s.island_badge = badge;
                 }
             }
             Face::Panel(p) => {
@@ -443,7 +448,15 @@ impl Island {
         if k > 0.0 {
             let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: (0.0, (1.0 - k) * 6.0), ..Default::default() };
             let (face, r) = (self.face, place(self.target));
+            // An open menu takes the input, not the panel below it.
+            let menu = self.open.is_some() && self.has_popover();
+            if menu {
+                ui.set_disabled(true);
+            }
             ui.layer(l, |ui| self.draw_face(face, ui, r, s));
+            if menu {
+                ui.set_disabled(false);
+            }
         }
         if self.open.is_some() && ui.key(vk::ESC) {
             if self.has_popover() { self.close_popover(ui) } else { self.go_back(ui, s) }
@@ -453,6 +466,12 @@ impl Island {
             let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
             if p.closing {
                 ui.set_disabled(true);
+            }
+            if self.open.is_some() {
+                // The panel's content is drawn after all backgrounds, so cover it again.
+                let th = ui.theme;
+                ui.fill(p.now, 16.0, th.panel_top.mix(th.panel_bottom, 0.3).alpha(k));
+                ui.stroke(p.now, 16.0, 1.0, white(0.08 * k));
             }
             ui.layer(Layer { opacity: k, blur: (1.0 - k) * 6.0, clip: Some((p.now, 16.0)), ..Default::default() }, |ui| {
                 ui.scope("popover", |ui| {
