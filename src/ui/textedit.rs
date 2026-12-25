@@ -195,6 +195,10 @@ impl Ui {
         let ax = self.gfx.text.x_of(&dw, &shown, &style, map(s, st.anchor));
         let total = self.text_w(&shown, style);
         st.scroll = st.scroll.min(cx).max(cx - r.w + 2.0).min((total - r.w + 2.0).max(0.0)).max(0.0);
+        if !focused && !q.held {
+            // At rest the text shows from its start.
+            st.scroll = 0.0;
+        }
         let scroll = st.scroll;
         let caret = self.spring((id, "caret"), cx - scroll, Spring { response: 0.09, damping: 1.0 });
         let on = focused && ((self.time - st.moved) % 1.1 < 0.6);

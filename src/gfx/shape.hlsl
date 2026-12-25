@@ -75,7 +75,9 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             ai = lerp(a0, ai, h);
             di = m;
         }
-        if (di < d) { d = di; col = ci; alpha = ai; border = a.glowp.w; }
+        // Where shapes overlap the more solid one shows, so that one fading out cuts no hole.
+        float was = saturate(0.5 - d) * alpha, now = saturate(0.5 - di) * ai;
+        if (now > was + 0.001 || (now > was - 0.001 && di < d)) { d = di; col = ci; alpha = ai; border = a.glowp.w; }
     }
 
     float cov = saturate(0.5 - d);

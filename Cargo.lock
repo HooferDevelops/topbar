@@ -1153,6 +1153,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "toml_edit",
  "ureq",
  "windows",
  "windows-core",

@@ -31,6 +31,7 @@ struct Sim {
     bg: Image,
     scale: f32,
     live: Option<std::sync::mpsc::Receiver<crate::bus::Update>>,
+    cfg: std::sync::Arc<crate::config::Config>,
 }
 
 fn default_bg() -> Image {
@@ -61,6 +62,11 @@ impl Sim {
             std::thread::sleep(std::time::Duration::from_millis(16));
         } else {
             self.app.s.now += chrono::Duration::microseconds((DT * 1e6) as i64);
+            let cfg = crate::config::get();
+            if !std::sync::Arc::ptr_eq(&cfg, &self.cfg) {
+                self.app.s.cfg = cfg.clone();
+                self.cfg = cfg;
+            }
         }
         self.app.frame(&self.target.surface, self.scale, DT, Some(&self.bg))?;
         Ok(())
@@ -149,7 +155,7 @@ pub fn run(script: &str) -> Result<()> {
     let mut s = if live { State::empty(cfg) } else { State::demo(cfg) };
     s.screen.h = size.1;
     let rx = live.then(crate::bus::init);
-    let mut sim = Sim { app: App::new(gfx, s), target, bg: bg.unwrap_or_else(default_bg), scale, live: rx };
+    let mut sim = Sim { app: App::new(gfx, s), target, bg: bg.unwrap_or_else(default_bg), scale, live: rx, cfg: crate::config::get() };
     if live {
         start_all();
     }

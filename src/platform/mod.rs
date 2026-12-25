@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod clipboard;
 pub mod dragdrop;
 pub mod hotkey;
+pub mod secret;
 pub mod shell;
 pub mod taskbar;
 mod window;

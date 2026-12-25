@@ -15,6 +15,7 @@ pub struct App {
     pub island: Island,
     shapes: Vec<Shape>,
     theme_key: (Option<Color>, String, f32),
+    font: String,
 }
 
 /// Requests the platform layer has to carry out.
@@ -26,11 +27,16 @@ pub enum Outside {
 
 impl App {
     pub fn new(gfx: Gfx, s: State) -> App {
-        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0) }
+        let font = s.cfg.font.clone();
+        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0), font }
     }
 
     fn refresh_theme(&mut self) {
         let c = &self.s.cfg;
+        if c.font != self.font {
+            self.font = c.font.clone();
+            self.ui.set_font(&self.font);
+        }
         let key = (self.s.wallpaper.color, c.accent.clone(), c.opacity);
         if key == self.theme_key {
             return;
@@ -54,9 +60,13 @@ impl App {
             Some(Request::Open(p)) => self.island.show(p, false, ui, s),
             Some(Request::Toggle(p)) if self.island.panel() == Some(p) => self.island.close(ui, s),
             Some(Request::Toggle(p)) => self.island.show(p, false, ui, s),
-            Some(Request::Close) => self.island.close(ui, s),
+            Some(Request::Close) => {
+                self.island.close(ui, s);
+                s.edit_bar = false;
+            }
             None => {}
         }
+        s.edit_bar &= !self.island.is_open();
         if ui.input.pressed.iter().any(|p| *p) {
             let on_bar = ui.input.mouse.is_some_and(|(x, y)| self.bar.targets().any(|r| r.contains(x, y)));
             self.island.press_outside(ui, s, on_bar);
@@ -77,6 +87,9 @@ impl App {
         ui.begin(&sf.bmp, scale);
         self.bar.paint(ui, s);
         self.island.paint(ui, s);
+        if s.edit_bar && ui.key(vk::ESC) {
+            s.edit_bar = false;
+        }
         ui.end()?;
 
         let mut out = vec![];
@@ -106,7 +119,7 @@ impl App {
 
     /// Something is open that should get keys and close when focus is lost.
     pub fn wants_focus(&self) -> bool {
-        self.island.is_open() || self.island.has_popover()
+        self.island.is_open() || self.island.has_popover() || self.s.edit_bar
     }
     /// Resting clickable areas (rect, radius).
     pub fn regions(&self) -> Vec<(Rect, f32)> {
