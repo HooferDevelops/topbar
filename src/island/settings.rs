@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Page {
@@ -140,7 +141,7 @@ fn name(id: &str) -> &'static str {
 pub fn menu() -> Box<Menu> {
     Menu::new(vec![
         Item::new(icons::SETTINGS, "Settings", |ui, _| ui.cmd(Cmd::Open(Panel::Settings))),
-        Item::new(icons::EDIT, "Edit bar", |ui, s| edit_bar(ui, s)),
+        Item::new(icons::EDIT, "Edit bar", edit_bar),
         Item::separator(),
         Item::new(icons::RESTART, "Restart", |ui, _| ui.cmd(Cmd::Restart)),
         Item::new(icons::POWER, "Quit", |ui, _| ui.cmd(Cmd::Quit)),
@@ -219,6 +220,7 @@ fn key_caps(v: &str) -> Vec<String> {
     let cap = |k: &str| match k {
         "pageup" => "PgUp".into(),
         "pagedown" => "PgDn".into(),
+        "plus" => "+".into(),
         k => k.chars().take(1).flat_map(char::to_uppercase).chain(k.chars().skip(1)).collect(),
     };
     v.split('+').map(str::trim).filter(|k| !k.is_empty()).map(cap).collect()
@@ -242,16 +244,12 @@ fn key_name(vk: u16) -> Option<String> {
         vk::DOWN => "down".into(),
         vk::LEFT => "left".into(),
         vk::RIGHT => "right".into(),
-        0xBA => ";".into(),
-        0xBC => ",".into(),
-        0xBD => "-".into(),
-        0xBE => ".".into(),
-        0xBF => "/".into(),
-        0xC0 => "`".into(),
-        0xDB => "[".into(),
-        0xDC => "\\".into(),
-        0xDD => "]".into(),
-        0xDE => "'".into(),
+        // Punctuation, as the keyboard layout has it.
+        0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => match char::from_u32(unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_CHAR) } & 0xFFFF)? {
+            '+' => "plus".into(),
+            c if c.is_control() || c.is_whitespace() => return None,
+            c => c.to_lowercase().to_string(),
+        },
         _ => return None,
     })
 }
@@ -1114,10 +1112,11 @@ impl SettingsView {
             switch(ui, r, "Login codes", c.notifications.codes, |c, on| c.notifications.codes = on);
             switch(ui, r, "Copy codes", c.notifications.copy_codes, |c, on| c.notifications.copy_codes = on);
         });
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         // Muted ones, and those that have sent something.
         let mut apps: Vec<(String, Option<crate::gfx::Image>)> = c.notifications.muted_apps.iter().map(|a| (a.clone(), None)).collect();
         for n in &s.notes.items {
-            match apps.iter_mut().find(|a| a.0 == n.app) {
+            match apps.iter_mut().find(|a| same(&a.0, &n.app)) {
                 Some(a) => a.1 = a.1.take().or(n.icon.clone()),
                 None if !n.app.is_empty() => apps.push((n.app.clone(), n.icon.clone())),
                 None => {}
@@ -1137,11 +1136,11 @@ impl SettingsView {
                     None => ui.icon(g, icons::BELL, 13.0, white(0.6)),
                 }
                 q.cut_left(10.0);
-                let mut on = !c.notifications.muted_apps.contains(app);
+                let mut on = !c.notifications.muted_apps.iter().any(|a| same(a, app));
                 ui.text(Rect { w: q.w - 50.0, ..q }, app, LABEL);
                 if ui.toggle(("app", app), q, &mut on) {
                     config::update(|c| {
-                        c.notifications.muted_apps.retain(|a| a != app);
+                        c.notifications.muted_apps.retain(|a| !same(a, app));
                         if !on {
                             c.notifications.muted_apps.push(app.clone());
                         }
