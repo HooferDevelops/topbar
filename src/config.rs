@@ -26,6 +26,8 @@ pub struct Config {
     pub reserve_space: bool,
     pub hide_taskbar: bool,
     pub hide_in_fullscreen: bool,
+    /// Show other programs' notification-area icons.
+    pub tray: bool,
     pub autostart: bool,
     /// Open the launcher with the Windows key.
     pub win_key: bool,
@@ -128,6 +130,7 @@ impl Default for Config {
             reserve_space: true,
             hide_taskbar: false,
             hide_in_fullscreen: true,
+            tray: true,
             autostart: false,
             win_key: false,
             hotkey: "alt+space".into(),

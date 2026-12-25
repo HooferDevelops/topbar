@@ -11,6 +11,7 @@
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
+//!   tray COUNT                                      (keep that many sample tray icons)
 //!   timer SECS | ring | focus on|off | battery PCT | charging on|off | now HH:MM
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
@@ -222,6 +223,11 @@ pub fn run(script: &str) -> Result<()> {
                     OsdKind::Volume
                 };
                 sim.app.s.osd = Some(Osd { kind, value: n.first().copied().unwrap_or(0.5), until: t + 1.6 });
+            }
+            "tray" => {
+                let all = tray::demo().icons;
+                let more = (0..n[0] as usize).zip(all.iter().cycle());
+                sim.app.s.tray.icons = more.map(|(i, t)| tray::TrayIcon { key: i as u64 + 1, promoted: i < 3, ..t.clone() }).collect();
             }
             "timer" => {
                 let secs = n[0] as i64;
