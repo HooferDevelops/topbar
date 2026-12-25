@@ -88,6 +88,9 @@ pub struct Gfx {
     pub shapes: shape::ShapePass,
     pub(crate) text: text::TextCache,
     images: HashMap<u64, Cached<ID2D1Bitmap1>>,
+    gradients: std::cell::RefCell<HashMap<Vec<u32>, Cached<ID2D1GradientStopCollection>>>,
+    /// Scaled images by image, scale and position within a pixel; `None` until they stay put.
+    sprites: HashMap<(u64, [u32; 3]), Cached<Option<ID2D1Bitmap1>>>,
     paths: HashMap<(usize, usize, bool), ID2D1PathGeometry1>,
     pub scale: f32,
     frame: u64,
@@ -161,6 +164,8 @@ impl Gfx {
                 brush,
                 round,
                 images: HashMap::new(),
+                gradients: Default::default(),
+                sprites: HashMap::new(),
                 paths: HashMap::new(),
                 scale: 1.0,
                 frame: 0,
@@ -210,6 +215,8 @@ impl Gfx {
         let f = self.frame;
         if f % 240 == 0 {
             self.images.retain(|_, c| c.used + 1200 > f);
+            self.gradients.borrow_mut().retain(|_, c| c.used + 240 > f);
+            self.sprites.retain(|_, c| c.used + 240 > f);
             self.text.trim();
         }
         Ok(r?)
@@ -318,10 +325,18 @@ impl Gfx {
         self.gradient(p0, p1, &stops)
     }
 
+    /// Each collection is a texture of its own, so they are kept from frame to frame.
     fn stops(&self, stops: &[(f32, Color)]) -> Option<ID2D1GradientStopCollection> {
+        let key: Vec<u32> = stops.iter().flat_map(|(p, c)| [*p, c.r, c.g, c.b, c.a].map(f32::to_bits)).collect();
+        if let Some(c) = self.gradients.borrow_mut().get_mut(&key) {
+            c.used = self.frame;
+            return Some(c.v.clone());
+        }
         let s: Vec<_> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: cf(*c) }).collect();
         let rt: ID2D1RenderTarget = self.dc().cast().ok()?;
-        unsafe { rt.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok() }
+        let v = unsafe { rt.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok() }?;
+        self.gradients.borrow_mut().insert(key, Cached { v: v.clone(), used: self.frame });
+        Some(v)
     }
 
     fn gradient(&self, a: (f32, f32), b: (f32, f32), stops: &[(f32, Color)]) -> Option<ID2D1Brush> {
@@ -511,22 +526,64 @@ impl Gfx {
         Some(bmp)
     }
 
+    fn bitmap_brush(dc: &ID2D1DeviceContext, b: &ID2D1Bitmap1, mode: D2D1_INTERPOLATION_MODE, opacity: f32, transform: Matrix3x2) -> Option<ID2D1BitmapBrush1> {
+        let p = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: mode };
+        unsafe { dc.CreateBitmapBrush(b, Some(&p), Some(&D2D1_BRUSH_PROPERTIES { opacity, transform })).ok() }
+    }
+
+    /// Good scaling takes several passes on the graphics card. An image that stays where it is gets
+    /// scaled once; the copy is then drawn pixel for pixel. Returns it with its top left pixel.
+    fn sprite(&mut self, img: &Image, b: &ID2D1Bitmap1, k: f32, x: f32, y: f32) -> Option<(ID2D1Bitmap1, f32, f32)> {
+        let (w, h) = ((img.w as f32 * k).ceil() as u32 + 3, (img.h as f32 * k).ceil() as u32 + 3);
+        if w.max(h) > 420 {
+            return None;
+        }
+        let (x0, y0) = (x.floor() - 1.0, y.floor() - 1.0);
+        let f = self.frame;
+        let e = self.sprites.entry((img.id, [k, x - x0, y - y0].map(f32::to_bits))).or_insert(Cached { v: None, used: 0 });
+        let still = e.used + 1 >= f;
+        e.used = f;
+        if e.v.is_none() && still {
+            let p = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                ..Default::default()
+            };
+            unsafe {
+                let dc = self.pool.pop().or_else(|| self.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok())?;
+                let out = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p).ok()?;
+                let br = Self::bitmap_brush(&dc, b, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, 1.0, mat(k, k, x - x0, y - y0))?;
+                dc.SetTarget(&out);
+                dc.BeginDraw();
+                dc.SetDpi(96.0, 96.0);
+                dc.SetTransform(&mat(1.0, 1.0, 0.0, 0.0));
+                dc.Clear(None);
+                dc.FillRectangle(&rf(crate::ui::rect(0.0, 0.0, w as f32, h as f32)), &br);
+                let ok = dc.EndDraw(None, None).is_ok();
+                dc.SetTarget(None);
+                self.pool.push(dc);
+                e.v = ok.then_some(out);
+            }
+        }
+        e.v.clone().map(|v| (v, x0, y0))
+    }
+
     fn image_at(&mut self, img: &Image, r: Rect, radius: f32, opacity: f32, k: f32) {
         let Some(b) = self.bitmap(img) else { return };
         let (w, h) = (img.w as f32 * k, img.h as f32 * k);
-        unsafe {
-            let Ok(br) = self.dc().CreateBitmapBrush(
-                &b,
-                Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                }),
-                Some(&D2D1_BRUSH_PROPERTIES { opacity, transform: mat(k, k, r.cx() - w * 0.5, r.cy() - h * 0.5) }),
-            ) else {
-                return;
-            };
-            self.dc().FillRoundedRectangle(&rrf(r, radius), &br);
+        let (x, y) = (r.cx() - w * 0.5, r.cy() - h * 0.5);
+        let m = *self.xf.last().unwrap();
+        let br = match self.sprite(img, &b, k * m.M11, x * m.M11 + m.M31, y * m.M22 + m.M32) {
+            Some((b, x0, y0)) => {
+                let back = mat(1.0 / m.M11, 1.0 / m.M22, (x0 - m.M31) / m.M11, (y0 - m.M32) / m.M22);
+                Self::bitmap_brush(self.dc(), &b, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, opacity, back)
+            }
+            None => Self::bitmap_brush(self.dc(), &b, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, opacity, mat(k, k, x, y)),
+        };
+        if let Some(br) = br {
+            unsafe { self.dc().FillRoundedRectangle(&rrf(r, radius), &br) };
         }
     }
     /// Cover-fit image with rounded corners.
