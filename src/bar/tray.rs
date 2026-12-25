@@ -281,6 +281,9 @@ impl View for Tip {
     fn passive(&self) -> bool {
         true
     }
+    fn inert(&self) -> bool {
+        true
+    }
     fn size(&mut self, ui: &mut Ui, s: &State) -> (f32, f32) {
         let (a, b) = tip(s, self.key).unwrap_or_default();
         let (w, h) = ui.measure(&a, HEAD.wrap(3), TIP_W);

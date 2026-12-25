@@ -110,6 +110,19 @@ pub trait View {
     fn glow(&self, _s: &State) -> Option<Glow> {
         None
     }
+    /// A popover shown on hover: takes no focus and never replaces one the user opened. When one
+    /// passive popover replaces another, it glides over.
+    fn passive(&self) -> bool {
+        false
+    }
+    /// A popover that only shows something and lets the mouse through.
+    fn inert(&self) -> bool {
+        false
+    }
+    /// Lets a popover move to another anchor while it is open.
+    fn anchor(&self) -> Option<Rect> {
+        None
+    }
 }
 
 /// Something the collapsed island can show.
@@ -125,6 +138,10 @@ pub trait Compact {
     fn badge(&mut self, _ui: &mut Ui, _r: Rect, _s: &State) -> bool {
         false
     }
+    /// Whether other activities may put their badge on this one.
+    fn badges(&self) -> bool {
+        true
+    }
     /// Panel opened by clicking the island (unless `ui` handled the click).
     fn target(&self) -> Panel {
         Panel::Dashboard
@@ -135,8 +152,9 @@ pub trait Compact {
 fn activities() -> Vec<Box<dyn Compact>> {
     vec![
         Box::new(settings::EditCompact),
+        Box::new(stash::DropCompact::default()),
         Box::new(timer::Ringing),
-        Box::new(notifications::CodeCompact),
+        Box::new(notifications::CodeCompact::default()),
         Box::new(notifications::NoteCompact::default()),
         Box::new(quick::OsdCompact),
         Box::new(timer::TimerCompact),
@@ -173,6 +191,8 @@ pub struct Island {
 
 struct Popover {
     anchor: Rect,
+    /// Centre of the anchor, animated.
+    x: Anim,
     view: Box<dyn View>,
     on: Anim,
     w: Anim,
@@ -212,8 +232,13 @@ impl Island {
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
-    pub fn has_popover(&self) -> bool {
-        self.popover.as_ref().is_some_and(|p| !p.closing)
+    /// The user opened a popover, such as a menu. It has the keyboard.
+    fn has_menu(&self) -> bool {
+        self.popover.as_ref().is_some_and(|p| !p.closing && !p.view.passive())
+    }
+    /// Something is open that should get keys.
+    pub fn wants_focus(&self) -> bool {
+        self.is_open() || self.has_menu()
     }
     pub fn panel(&self) -> Option<Panel> {
         self.open
@@ -263,9 +288,14 @@ impl Island {
         }
     }
     pub fn show_popover(&mut self, anchor: Rect, mut view: Box<dyn View>, ui: &mut Ui, s: &mut State) {
+        if view.passive() && self.has_menu() {
+            return;
+        }
         view.open(ui, s);
         let (w, h) = view.size(ui, s);
-        self.popover = Some(Popover { anchor, view, on: Anim::at(0.0), w: Anim::at(w), h: Anim::at(h), target: Rect::default(), now: Rect::default(), closing: false });
+        let glide = self.popover.take().filter(|p| view.passive() && p.view.passive() && !p.closing);
+        let (x, on, w, h) = glide.map_or((Anim::at(anchor.cx()), Anim::at(0.0), Anim::at(w), Anim::at(h)), |p| (p.x, p.on, p.w, p.h));
+        self.popover = Some(Popover { anchor, x, view, on, w, h, target: Rect::default(), now: Rect::default(), closing: false });
         ui.repaint();
     }
     pub fn close_popover(&mut self, ui: &mut Ui) {
@@ -284,7 +314,7 @@ impl Island {
     }
     pub fn targets(&self, s: &State) -> impl Iterator<Item = (Rect, f32)> {
         let r = rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1);
-        [Some((r, self.radius.target)), self.popover.as_ref().filter(|p| !p.closing).map(|p| (p.target, 16.0))].into_iter().flatten()
+        [Some((r, self.radius.target)), self.popover.as_ref().filter(|p| !p.closing && !p.view.inert()).map(|p| (p.target, 16.0))].into_iter().flatten()
     }
     fn now(&self, s: &State) -> Rect {
         rect(s.screen.w * 0.5 - self.w.v * 0.5, TOP, self.w.v, self.h.v)
@@ -369,18 +399,22 @@ impl Island {
         p.on.step(!p.closing as u8 as f32, if p.closing { Spring::QUICK } else { Spring::SNAPPY }, ui.dt);
         p.w.step(w, Spring::SNAPPY, ui.dt);
         p.h.step(h, Spring::SNAPPY, ui.dt);
-        if !(p.on.settled() && p.w.settled() && p.h.settled()) {
+        p.anchor = p.view.anchor().unwrap_or(p.anchor);
+        p.x.step(p.anchor.cx(), Spring::SNAPPY, ui.dt);
+        if !(p.on.settled() && p.w.settled() && p.h.settled() && p.x.settled()) {
             ui.repaint();
         }
         if p.closing && p.on.v < 0.02 {
             self.popover = None;
             return;
         }
-        let y = p.anchor.bottom().max(TOP + H) + 8.0;
-        let place = |w: f32, h: f32| rect((p.anchor.cx() - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
-        p.target = place(w, h);
+        let (below, above) = (p.anchor.bottom().max(TOP + H) + 8.0, p.anchor.y - h - 8.0);
+        let low = s.screen.h - h - 8.0;
+        let y = if below <= low { below } else if above > TOP { above } else { low.max(8.0) };
+        let place = |cx: f32, w: f32, h: f32| rect((cx - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
+        p.target = place(p.anchor.cx(), w, h);
         let k = p.on.v;
-        let full = place(p.w.v, p.h.v);
+        let full = place(p.x.v, p.w.v, p.h.v);
         let sc = 0.90 + 0.10 * k;
         p.now = rect(full.cx() - full.w * sc * 0.5, full.y - (1.0 - k) * 8.0, full.w * sc, full.h * sc);
         let th = ui.theme;
@@ -413,13 +447,18 @@ impl Island {
                     ui.cmd(Cmd::Popover(r, settings::menu()));
                 }
                 let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
+                let mut badge = false;
                 for j in i + 1..self.compact.len() {
-                    if self.compact[j].active(s) && self.compact[i].height() > H {
+                    if self.compact[j].active(s) && self.compact[i].height() > H && self.compact[i].badges() {
                         let c = &mut self.compact[j];
                         if ui.scope(("compact", j), |ui| c.badge(ui, slot, s)) {
+                            badge = true;
                             break;
                         }
                     }
+                }
+                if live {
+                    s.island_badge = badge;
                 }
             }
             Face::Panel(p) => {
@@ -447,8 +486,8 @@ impl Island {
             });
             ui.set_disabled(false);
         }
-        // An open popover has the keyboard.
-        let keys = if self.has_popover() { std::mem::take(&mut ui.input.keys) } else { vec![] };
+        // A menu has the keyboard, not the panel below it.
+        let keys = if self.has_menu() { std::mem::take(&mut ui.input.keys) } else { vec![] };
         let k = anim::ease_out((self.t - IN_DELAY) / IN);
         if k > 0.0 {
             let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: (0.0, (1.0 - k) * 6.0), ..Default::default() };
@@ -456,13 +495,11 @@ impl Island {
             ui.layer(l, |ui| self.draw_face(face, ui, r, s));
         }
         ui.input.keys.extend(keys);
-        if self.open.is_some() && ui.key(vk::ESC) {
-            if self.has_popover() { self.close_popover(ui) } else { self.go_back(ui, s) }
-        }
         if let Some(mut p) = self.popover.take() {
             let k = p.on.v.clamp(0.0, 1.0);
             let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
-            if p.closing {
+            let off = p.closing || p.view.inert();
+            if off {
                 ui.set_disabled(true);
             }
             if self.open.is_some() {
@@ -478,23 +515,39 @@ impl Island {
                     p.view.ui(ui, r, s);
                 });
             });
-            if p.closing {
+            if off {
                 ui.set_disabled(false);
             }
-            if !p.closing && ui.key(vk::ESC) {
+            if !p.closing && !p.view.passive() && ui.key(vk::ESC) {
                 p.closing = true;
                 ui.repaint();
             }
             self.popover = Some(p);
+        }
+        if self.open.is_some() && ui.key(vk::ESC) {
+            self.go_back(ui, s);
         }
     }
 
     /// Closes things when the user presses outside them.
     pub fn press_outside(&mut self, ui: &mut Ui, s: &mut State, on_bar: bool) {
         let Some((x, y)) = ui.input.mouse else { return };
-        if self.has_popover() && !self.popover.as_ref().unwrap().target.contains(x, y) {
-            self.close_popover(ui);
-        } else if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
+        if let Some(p) = self.popover.as_ref().filter(|p| !p.closing && !p.view.inert()) {
+            // A popover can reach past the panel; a press in it is not outside.
+            if p.target.contains(x, y) {
+                return;
+            }
+            let passive = p.view.passive();
+            // The icon under a hover popover decides itself what a click on it does.
+            if !(passive && p.anchor.contains(x, y) && ui.input.pressed[0]) {
+                self.close_popover(ui);
+            }
+            // The press that puts a menu away leaves the panel open.
+            if !passive {
+                return;
+            }
+        }
+        if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
             self.close(ui, s);
         }
     }

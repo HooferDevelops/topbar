@@ -112,7 +112,10 @@ impl App {
         ui.end()?;
 
         let mut out = vec![];
-        for c in std::mem::take(&mut ui.cmds) {
+        let mut cmds = std::mem::take(&mut ui.cmds);
+        // So that an old popover on its way out cannot close the one that replaces it.
+        cmds.sort_by_key(|c| !matches!(c, Cmd::ClosePopover));
+        for c in cmds {
             match c {
                 Cmd::Open(p) => {
                     let nested = self.island.is_open();
