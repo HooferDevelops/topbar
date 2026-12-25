@@ -38,6 +38,8 @@ pub struct State {
     pub island_busy: bool,
     /// Pills are being rearranged on the bar.
     pub edit_bar: bool,
+    /// A badge covers the right end of the compact island.
+    pub island_badge: bool,
     /// Set by services to open or close a panel from outside the UI (hotkeys, timers).
     pub request: Option<Request>,
 }
@@ -111,6 +113,7 @@ impl State {
             osd: None,
             island_busy: false,
             edit_bar: false,
+            island_badge: false,
             request: None,
         }
     }
