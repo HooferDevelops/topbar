@@ -14,6 +14,7 @@
 //!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
 //!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
 //!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
+//!   tray COUNT                                      (keep that many sample tray icons)
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
 use crate::gfx::target::TextureTarget;
@@ -231,6 +232,11 @@ pub fn run(script: &str) -> Result<()> {
                     OsdKind::Volume
                 };
                 sim.app.s.osd = Some(Osd { kind, value: n.first().copied().unwrap_or(0.5), until: t + 1.6 });
+            }
+            "tray" => {
+                let all = tray::demo().icons;
+                let more = (0..n[0] as usize).zip(all.iter().cycle());
+                sim.app.s.tray.icons = more.map(|(i, t)| tray::TrayIcon { key: i as u64 + 1, promoted: i < 3, ..t.clone() }).collect();
             }
             "timer" => {
                 let secs = n[0] as i64;

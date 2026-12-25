@@ -52,4 +52,6 @@ pub mod vk {
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
     pub const DELETE: u16 = 0x2E;
+    /// The context-menu key.
+    pub const MENU: u16 = 0x5D;
 }
