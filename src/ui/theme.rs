@@ -29,8 +29,8 @@ impl Theme {
         let k = (c / 0.12).min(1.0);
         Theme {
             pill: Color::from_oklch(0.175, 0.032 * k, h).alpha(opacity),
-            panel_top: Color::from_oklch(0.175, 0.032 * k, h).alpha(0.985),
-            panel_bottom: Color::from_oklch(0.075, 0.006 * k, h).alpha(0.985),
+            panel_top: Color::from_oklch(0.175, 0.032 * k, h),
+            panel_bottom: Color::from_oklch(0.075, 0.006 * k, h),
             accent: Color::from_oklch(0.80, 0.085 * k, h),
             strong: Color::from_oklch(0.70, 0.125 * k, h),
             on_strong: Color::from_oklch(0.20, 0.04 * k, h),
