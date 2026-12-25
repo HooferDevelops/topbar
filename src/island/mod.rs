@@ -305,6 +305,13 @@ impl Island {
         }
     }
 
+    /// The island or a popover is changing shape.
+    pub fn moving(&self) -> bool {
+        self.t < IN_DELAY + IN + 0.02
+            || !(self.w.settled() && self.h.settled() && self.radius.settled() && self.wide.settled())
+            || self.popover.as_ref().is_some_and(|p| p.closing || !(p.on.settled() && p.w.settled() && p.h.settled() && p.x.settled()))
+    }
+
     /// Resting width, for the bar.
     pub fn target_w(&self) -> f32 {
         self.target.0

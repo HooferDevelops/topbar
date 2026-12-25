@@ -93,6 +93,7 @@ impl App {
 
         self.shapes.clear();
         self.island.layout(ui, s, &mut self.shapes);
+        ui.ambient = ui.input.mouse.is_none() && !self.island.moving();
         self.bar.layout(ui, s, self.island.target_w(), self.island.now_w(), &mut self.shapes);
 
         unsafe { ui.imm.ClearRenderTargetView(&sf.rtv, &[0.0; 4]) };

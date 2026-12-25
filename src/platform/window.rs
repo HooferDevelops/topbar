@@ -11,13 +11,14 @@ use crate::state::{Request, State};
 use crate::ui::{Input, Key, Rect};
 use anyhow::{Result, bail};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::OleInitialize;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, TIMER_ALL_ACCESS};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForMonitor;
@@ -493,6 +494,11 @@ impl Shell {
     /// Returns true to restart.
     fn pump(&mut self) -> Result<bool> {
         let mut check_at = Instant::now();
+        // Plain timeouts are only as good as the 15.6 ms system tick.
+        let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok();
+        // Development aid: what keeps the bar drawing.
+        let trace = cfg!(debug_assertions) && std::env::var_os("TOPBAR_TRACE").is_some();
+        let mut stats = (Instant::now(), 0, 0, HashMap::<String, u32>::new());
         loop {
             unsafe {
                 let mut m = MSG::default();
@@ -508,6 +514,7 @@ impl Shell {
                 f(&mut self.app.s);
                 n += 1;
             }
+            stats.2 += n;
             let (quit, deact, relayout, explorer, full) = P.with_borrow_mut(|p| {
                 p.woke = false;
                 (p.quit, std::mem::take(&mut p.deactivated), std::mem::take(&mut p.relayout), std::mem::take(&mut p.explorer), std::mem::take(&mut p.fullscreen_check))
@@ -562,7 +569,8 @@ impl Shell {
             let since = self.last.elapsed().as_secs_f64();
             let due = at - self.app.ui.time - since;
             if !self.hidden && (self.dirty || animating || due <= 0.0) {
-                if !(self.dirty || animating) || since > 0.2 {
+                let running = animating || at - self.app.ui.time < 0.05;
+                if !running || since > 0.1 {
                     // Waking from idle: do not integrate the time spent asleep into springs.
                     self.app.ui.time += (since - 1.0 / 120.0).max(0.0);
                     self.last = Instant::now() - std::time::Duration::from_micros(8333);
@@ -577,6 +585,16 @@ impl Shell {
                         vec![]
                     }
                 };
+                if trace {
+                    stats.1 += 1;
+                    let u = &self.app.ui;
+                    let why = if u.wants().0 { u.why.map_or(String::new(), |w| format!("{}:{}", w.file(), w.line())) } else { "-".into() };
+                    *stats.3.entry(why).or_default() += 1;
+                    if stats.0.elapsed().as_secs() >= 2 {
+                        crate::log!("{} frames, {} updates, {:?}", stats.1, stats.2, stats.3);
+                        stats = (Instant::now(), 0, 0, HashMap::new());
+                    }
+                }
                 let f = self.app.wants_focus();
                 self.set_focus(f);
                 self.place_ime();
@@ -597,7 +615,9 @@ impl Shell {
             unsafe {
                 let more = P.with_borrow(|p| !p.buttons.is_empty() || p.woke);
                 if !more {
-                    MsgWaitForMultipleObjectsEx(None, ms.ceil() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    let exact = timer.filter(|t| ms < 100.0 && SetWaitableTimer(*t, &(-(ms * 1e4) as i64).min(-1), 0, None, None, false).is_ok());
+                    let (h, ms) = (exact.map(|t| [t]), if exact.is_some() { 200 } else { ms.ceil() as u32 });
+                    MsgWaitForMultipleObjectsEx(h.as_ref().map(|h| &h[..]), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
             }
         }

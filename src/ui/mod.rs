@@ -59,6 +59,9 @@ pub struct Response {
     pub press_t: f32,
 }
 
+/// Seconds between frames of motion that nobody caused, such as a value changing.
+const AMBIENT: f64 = 1.0 / 60.0;
+
 /// Text of a `rolling_text` before and after its last change.
 #[derive(Default)]
 struct Roll {
@@ -97,6 +100,10 @@ pub struct Ui {
     clips: Vec<Rect>,
     disabled: u32,
     animating: bool,
+    /// Who asked for the next frame, for `TOPBAR_TRACE`.
+    pub(crate) why: Option<&'static std::panic::Location<'static>>,
+    /// Nobody is interacting with the bar, so motion is fine at `AMBIENT` rate.
+    pub(crate) ambient: bool,
     repaint_at: f64,
     frame: u64,
     hand: bool,
@@ -130,6 +137,8 @@ impl Ui {
             clips: vec![],
             disabled: 0,
             animating: false,
+            why: None,
+            ambient: false,
             repaint_at: f64::INFINITY,
             frame: 0,
             hand: false,
@@ -145,6 +154,7 @@ impl Ui {
         self.time += dt as f64;
         self.frame += 1;
         self.animating = false;
+        self.ambient = false;
         self.repaint_at = f64::INFINITY;
         self.hand = false;
         self.ime = None;
@@ -179,12 +189,24 @@ impl Ui {
     // ---- scheduling ----
 
     /// Asks for another frame right away.
+    #[track_caller]
     pub fn repaint(&mut self) {
+        if self.ambient {
+            return self.repaint_after(AMBIENT);
+        }
+        self.why = Some(std::panic::Location::caller());
         self.animating = true;
     }
     /// Asks for a frame in `secs`. Use for clocks, timers and low-rate motion.
+    #[track_caller]
     pub fn repaint_after(&mut self, secs: f64) {
-        self.repaint_at = self.repaint_at.min(self.time + secs.max(0.0));
+        let at = self.time + secs.max(0.0);
+        if at < self.repaint_at {
+            self.repaint_at = at;
+            if !self.animating {
+                self.why = Some(std::panic::Location::caller());
+            }
+        }
     }
     pub(crate) fn wants(&self) -> (bool, f64) {
         (self.animating, self.repaint_at)
@@ -210,10 +232,12 @@ impl Ui {
         r
     }
     /// Value that springs towards `target`. Starts at `target` the first time it is seen.
+    #[track_caller]
     pub fn spring(&mut self, id: impl Hash, target: f32, s: Spring) -> f32 {
         self.spring_from(id, target, target, s)
     }
     /// Like `spring`, but starts at `from` the first time (or after going unused).
+    #[track_caller]
     pub fn spring_from(&mut self, id: impl Hash, from: f32, target: f32, s: Spring) -> f32 {
         let id = self.id(("spring", self.id(id)));
         let (f, dt) = (self.frame, self.dt);
@@ -224,11 +248,12 @@ impl Ui {
         e.1 = f;
         let v = e.0.step(target, s, dt);
         if !e.0.settled() {
-            self.animating = true;
+            self.repaint();
         }
         v
     }
     /// Animated 0..1 for a boolean.
+    #[track_caller]
     pub fn toggle_t(&mut self, id: impl Hash, on: bool) -> f32 {
         self.spring(id, on as u8 as f32, Spring::QUICK).clamp(0.0, 1.0)
     }

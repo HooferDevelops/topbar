@@ -46,7 +46,7 @@ impl Anim {
             self.v += self.vel * h;
             left -= h;
         }
-        let eps = 0.0005 * target.abs().max(1.0).min(20.0);
+        let eps = 0.001 * target.abs().clamp(1.0, 20.0);
         if (self.v - target).abs() < eps && self.vel.abs() < eps * 20.0 {
             self.v = target;
             self.vel = 0.0;

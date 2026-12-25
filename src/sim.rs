@@ -5,7 +5,7 @@
 //!
 //!   size 1920 1080 | scale 1.5 | bg image.png      (first, before anything else)
 //!   live                                            real services instead of sample data
-//!   wait SECS
+//!   wait SECS | rest SECS                         (rest also reports what kept drawing during that time)
 //!   move X Y | leave | click X Y | rclick X Y | mclick X Y | dclick X Y
 //!   down X Y | up X Y | wheel NOTCHES
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
@@ -170,6 +170,17 @@ pub fn run(script: &str) -> Result<()> {
         let now = sim.app.s.now;
         match c.as_str() {
             "wait" => sim.wait(n[0])?,
+            "rest" => {
+                let mut why = std::collections::BTreeMap::<String, u32>::new();
+                for _ in 0..(n[0] / DT) as u32 {
+                    sim.step()?;
+                    let (on, at) = sim.app.ui.wants();
+                    if on || at - sim.app.ui.time < 0.045 {
+                        *why.entry(sim.app.ui.why.map_or(String::new(), |w| format!("{}:{}", w.file(), w.line()))).or_default() += 1;
+                    }
+                }
+                println!("rest: {why:?}");
+            }
             "move" => {
                 sim.app.ui.input.mouse = Some((n[0], n[1]));
                 sim.step()?;
