@@ -64,7 +64,7 @@ impl App {
 
         self.shapes.clear();
         self.island.layout(ui, s, &mut self.shapes);
-        self.bar.layout(ui, s, self.island.target_w(), &mut self.shapes);
+        self.bar.layout(ui, s, self.island.target_w(), self.island.now_w(), &mut self.shapes);
 
         unsafe { ui.imm.ClearRenderTargetView(&sf.rtv, &[0.0; 4]) };
         if let Some(bg) = bg {

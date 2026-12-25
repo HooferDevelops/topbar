@@ -21,7 +21,8 @@ const GAP: f32 = 8.0;
 /// Between groups, and next to the island.
 const GROUP_GAP: f32 = 15.0;
 const MARGIN: f32 = 12.0;
-const SLIDE: Spring = Spring { response: 0.31, damping: 0.82 };
+/// Slightly slower than the island, so neighbours briefly stick to it when it grows.
+const SLIDE: Spring = Spring { response: 0.40, damping: 0.80 };
 
 /// A bar item. Content is drawn over a background the bar provides; `r` is `H` tall.
 pub trait Pill {
@@ -113,8 +114,8 @@ impl Bar {
         self.built = key;
     }
 
-    /// Lays pills out around an island whose resting width is `island_w`.
-    pub fn layout(&mut self, ui: &mut Ui, s: &mut State, island_w: f32, shapes: &mut Vec<Shape>) {
+    /// Lays pills out around an island with this resting and current width.
+    pub fn layout(&mut self, ui: &mut Ui, s: &mut State, island_w: f32, island_now: f32, shapes: &mut Vec<Shape>) {
         self.build(s);
         let c = s.screen.w * 0.5;
         let dt = ui.dt;
@@ -138,6 +139,9 @@ impl Bar {
                     }
                 }
                 sl.x.step(x, SLIDE, dt);
+                if near {
+                    sl.x.v = sl.x.v.max(island_now * 0.5 + 3.0);
+                }
                 sl.w.step(w, SLIDE, dt);
                 sl.on.step(vis as u8 as f32, Spring::SNAPPY, dt);
                 if !(sl.x.settled() && sl.w.settled() && sl.on.settled()) {
@@ -183,13 +187,13 @@ impl Bar {
         let row = rect(0.0, 0.0, s.screen.w, TOP + H + 20.0);
         let l = Layer { fade_x: (a > 0.5 || b > 0.5).then_some((row, a, b)), ..Default::default() };
         ui.layer(l, |ui| {
-            for sl in self.sides.iter_mut().flatten() {
+            for (i, sl) in self.sides.iter_mut().enumerate().flat_map(|(i, v)| v.iter_mut().map(move |s| (i, s))) {
                 let on = sl.on.v.clamp(0.0, 1.0);
                 if on < 0.01 {
                     continue;
                 }
                 let r = sl.now;
-                let inner = r.center(sl.w.target, H);
+                let inner = Rect { x: if i == 0 { r.right() - sl.w.target } else { r.x }, w: sl.w.target, ..r };
                 let off = on < 0.5;
                 if off {
                     ui.set_disabled(true);

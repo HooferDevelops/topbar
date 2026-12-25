@@ -416,6 +416,10 @@ impl Shell {
             return;
         }
         self.focused = on;
+        // For tests while someone is using the computer.
+        if cfg!(debug_assertions) && std::env::var_os("TOPBAR_NO_FOCUS").is_some() {
+            return;
+        }
         unsafe {
             if on {
                 self.prev_foreground = GetForegroundWindow();

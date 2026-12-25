@@ -278,6 +278,9 @@ impl Island {
     pub fn target_w(&self) -> f32 {
         self.target.0
     }
+    pub fn now_w(&self) -> f32 {
+        self.w.v
+    }
     pub fn targets(&self, s: &State) -> impl Iterator<Item = (Rect, f32)> {
         let r = rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1);
         [Some((r, self.radius.target)), self.popover.as_ref().filter(|p| !p.closing).map(|p| (p.target, 16.0))].into_iter().flatten()
