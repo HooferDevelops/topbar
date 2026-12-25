@@ -153,6 +153,8 @@ impl State {
     }
     /// "41°" in the configured unit.
     pub fn temp(&self, c: f32) -> String {
-        format!("{:.0}°", if self.cfg.celsius { c } else { c * 1.8 + 32.0 })
+        let t = if self.cfg.celsius { c } else { c * 1.8 + 32.0 };
+        // Adding zero turns -0 into 0.
+        format!("{:.0}°", t.round() + 0.0)
     }
 }
