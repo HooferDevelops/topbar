@@ -477,6 +477,7 @@ fn set(c: Config) -> bool {
     let c = Arc::new(c);
     *cell().write().unwrap_or_else(|e| e.into_inner()) = c.clone();
     crate::bus::post(move |s| s.cfg = c);
+    crate::services::calendar::CMD.send(crate::services::calendar::CalCmd::Config);
     HOOKS.lock().unwrap().iter().for_each(|f| f());
     true
 }

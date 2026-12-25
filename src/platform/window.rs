@@ -502,6 +502,8 @@ impl Shell {
             // Updates stamp things with `State::time`, which stands still while no frames are drawn.
             self.app.s.time = self.app.ui.time + self.last.elapsed().as_secs_f64();
             let mut n = 0;
+            // The last frame may be long ago; updates set deadlines relative to this.
+            self.app.s.time = self.app.ui.time + self.last.elapsed().as_secs_f64();
             while let Ok(f) = self.rx.try_recv() {
                 f(&mut self.app.s);
                 n += 1;

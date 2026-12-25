@@ -48,7 +48,7 @@ fn make(id: &str) -> Option<Box<dyn Pill>> {
         "apps" => Box::new(apps::AppsPill::default()),
         "wallpaper" => Box::new(wallpaper::WallpaperPill::default()),
         "github" => Box::new(github::GithubPill),
-        "clocks" => Box::new(clocks::Clocks),
+        "clocks" => Box::new(clocks::Clocks::default()),
         "tray" => Box::new(tray::TrayPill::default()),
         "quick" => Box::new(quick::QuickPill),
         _ => return None,
