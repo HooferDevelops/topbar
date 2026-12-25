@@ -43,7 +43,7 @@ pub fn load(path: &Path) -> Result<(String, Arc<Widget>)> {
     let path = HSTRING::from(path.canonicalize()?.as_os_str());
     let module = unsafe { LoadLibraryExW(&path, None, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)? };
     let result = unsafe {
-        if let Some(entry) = GetProcAddress(module, s!("topbar_widget_v2")) {
+        if let Some(entry) = GetProcAddress(module, s!("topbar_widget_v3")).or_else(|| GetProcAddress(module, s!("topbar_widget_v2"))) {
             let entry: extern "C" fn() -> Descriptor2 = std::mem::transmute(entry);
             let d = entry();
             fields(&d).and_then(|options| widget(d.base, options, Some(d.reset)))

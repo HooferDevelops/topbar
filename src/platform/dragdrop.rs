@@ -705,6 +705,10 @@ mod tests {
     fn repo(p: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(p)
     }
+    // The shell can expand 8.3 names in paths returned by HDROP.
+    fn canonical_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+        paths.iter().map(|p| p.canonicalize().expect("resolve test path")).collect()
+    }
     fn empty() -> IDataObject {
         unsafe { SHCreateDataObject(None, None, None).unwrap() }
     }
@@ -768,7 +772,7 @@ mod tests {
             let d = data_object(&all).unwrap();
             assert_eq!(offers(&d), Some(StashKind::File));
             let Some(Got::Files(v)) = read(&d, dir) else { panic!() };
-            assert_eq!(v, all);
+            assert_eq!(canonical_paths(&v), canonical_paths(&all));
         });
     }
 
@@ -783,9 +787,11 @@ mod tests {
             std::fs::write(own.join("a.txt"), "taken").unwrap();
             let d = data_object(&[src.join("a.txt"), src.join("sub"), own.join("a.txt")]).unwrap();
             let Some(Got::Files(v)) = read(&d, &own) else { panic!() };
-            assert_eq!(v, [own.join("a (2).txt"), own.join("sub"), own.join("a.txt")]);
+            let expected = ["a (2).txt", "sub", "a.txt"].map(|name| own.join(name));
+            assert_eq!(canonical_paths(&v), canonical_paths(&expected));
             assert_eq!(std::fs::read_to_string(&v[0]).unwrap(), "one");
             assert_eq!(std::fs::read_to_string(v[1].join("b.txt")).unwrap(), "two");
+            assert_eq!(std::fs::read_to_string(&v[2]).expect("read original file"), "taken");
         });
     }
 
@@ -807,7 +813,7 @@ mod tests {
 
             let d = data_object(&["one".into(), "two".into(), repo("Cargo.toml")]).unwrap();
             assert_eq!(utf16(&bytes(&d, TEXT_CF).unwrap()), "one\r\ntwo");
-            assert_eq!(hdrop(&d).unwrap(), [repo("Cargo.toml")]);
+            assert_eq!(canonical_paths(&hdrop(&d).unwrap()), canonical_paths(&[repo("Cargo.toml")]));
             assert!(data_object(&[]).is_err());
         });
     }

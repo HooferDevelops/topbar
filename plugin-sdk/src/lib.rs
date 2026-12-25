@@ -3,6 +3,7 @@
 pub type Rect = [f32; 4];
 pub type Color = [f32; 4];
 pub type Wake = extern "C" fn();
+pub const MAX_IMAGE_EDGE: u32 = 160;
 
 /// Non-secret, per-widget settings shown by Topbar's Mods page.
 pub struct Setting {
@@ -87,6 +88,10 @@ pub mod abi {
         Key(u16),
         Repaint(f32),
         Close,
+        // Appended in v3. Keep the size and alignment of the v1/v2 payload.
+        TextWidth(Str, f32),
+        PillWidth(f32),
+        Image(Rect, u64, [u32; 2], *const u8, usize, f32),
     }
 
     #[repr(C)]
@@ -169,6 +174,15 @@ impl<'a> Ui<'a> {
     pub fn width(&self) -> f32 {
         self.0.width
     }
+    /// Request the total pill width, including padding. Topbar animates changes.
+    /// Call from pill() with the measured target, independent of the current width.
+    pub fn set_pill_width(&self, width: f32) {
+        self.send(Op::PillWidth(width));
+    }
+    /// Unclipped width using the same font and weight as text().
+    pub fn text_width(&self, text: &str, size: f32) -> f32 {
+        self.send(Op::TextWidth(Str::new(text), size))
+    }
     pub fn height(&self) -> f32 {
         self.0.height
     }
@@ -202,6 +216,11 @@ impl<'a> Ui<'a> {
     pub fn icon(&self, r: Rect, name: &str, size: f32) {
         self.send(Op::Icon(r, Str::new(name), size));
     }
+    /// Draw a straight-alpha RGBA8 thumbnail. Keep the key stable until the pixels
+    /// change. Decode and scale on a worker, to at most MAX_IMAGE_EDGE per side.
+    pub fn image_rgba(&self, r: Rect, key: u64, size: [u32; 2], pixels: &[u8], radius: f32) -> bool {
+        self.send(Op::Image(r, key, size, pixels.as_ptr(), pixels.len(), radius)) != 0.0
+    }
     pub fn fill(&self, r: Rect, radius: f32, color: Color) {
         self.send(Op::Fill(r, radius, color));
     }
@@ -233,7 +252,7 @@ impl<'a> Ui<'a> {
 macro_rules! export {
     ($widget:ty) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn topbar_widget_v2() -> $crate::abi::Descriptor2 {
+        pub extern "C" fn topbar_widget_v3() -> $crate::abi::Descriptor2 {
             std::thread_local! {
                 static WIDGET: std::cell::RefCell<Option<$widget>> = const { std::cell::RefCell::new(None) };
             }

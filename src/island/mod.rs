@@ -381,8 +381,8 @@ impl Island {
         self.wide.step(matches!(face, Face::Panel(_)) as u8 as f32, Spring::SNAPPY, dt);
         if !(self.w.settled() && self.h.settled() && self.radius.settled() && self.wide.settled()) || self.t < IN_DELAY + IN + 0.02 {
             ui.repaint();
-        } else {
-            self.prev = None;
+        } else if self.prev.take().is_some() {
+            self.panels.retain(|&p, _| !matches!(p, Panel::Widget(_)) || self.open == Some(p) || self.back.contains(&p));
         }
         let k = self.wide.v.clamp(0.0, 1.0);
         let th = ui.theme;

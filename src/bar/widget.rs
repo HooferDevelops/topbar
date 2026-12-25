@@ -24,11 +24,12 @@ fn has_details(w: &Widget) -> bool {
 pub struct WidgetPill {
     id: String,
     text: String,
+    resources: native::Resources,
 }
 
 impl WidgetPill {
     pub fn new(id: &str) -> Self {
-        Self { id: id.to_owned(), text: String::new() }
+        Self { id: id.to_owned(), text: String::new(), resources: native::Resources::default() }
     }
 }
 
@@ -53,7 +54,7 @@ impl Pill for WidgetPill {
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
         let Some(w) = s.mods.get(&self.id) else { return 0.0 };
         if let Some(plugin) = &w.native {
-            return plugin.width;
+            return self.resources.width(plugin);
         }
         w.render(mods::override_value(s, &self.id, "text", &w.text), s, &mut self.text);
         let icon = if mods::override_value(s, &self.id, "icon", &w.icon).is_empty() { 0.0 } else { 23.0 };
@@ -72,7 +73,7 @@ impl Pill for WidgetPill {
             }
         }
         if let Some(p) = &w.native {
-            return native::draw(ui, r, s, &self.id, p, false);
+            return native::draw(ui, r, s, &self.id, p, false, &mut self.resources);
         }
         let mut content = r.inset_xy(12.0, 0.0);
         let icon = mods::override_value(s, &self.id, "icon", &w.icon);
@@ -90,13 +91,14 @@ pub(crate) struct Details {
     id: String,
     selected: Option<usize>,
     text: String,
+    resources: native::Resources,
 }
 
 impl Details {
     pub(crate) fn new(key: u64, s: &State) -> Self {
         // Keep only the filename key so hot reloads replace the data and DLL in place.
         let id = s.mods.keys().find(|id| panel_key(id) == key).cloned().unwrap_or_default();
-        Self { id, selected: None, text: String::new() }
+        Self { id, selected: None, text: String::new(), resources: native::Resources::default() }
     }
 }
 
@@ -121,7 +123,7 @@ impl View for Details {
             return;
         };
         if let Some(p) = &w.native {
-            return native::draw(ui, r, s, &self.id, p, true);
+            return native::draw(ui, r, s, &self.id, p, true, &mut self.resources);
         }
         let mut body = r.inset(PAD);
         island::header(ui, &mut body, &w.name);

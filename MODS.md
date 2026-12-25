@@ -4,7 +4,7 @@ For custom drawing, buttons, API calls or other code, use the [native Rust plugi
 
 ## JSON widgets
 
-A widget is one UTF-8 JSON file. Topbar supplies the native pill, fonts, icons, springs, popover and keyboard handling. It watches the folder for changes. You can build a widget without Rust or a Topbar restart.
+A widget is one UTF-8 JSON file. Topbar supplies the native pill, fonts, icons, animations and keyboard handling. Clicking a pill with rows expands the center island. Click the pill again or press Escape to collapse it. Topbar watches the folder for changes. You can build a widget without Rust or a Topbar restart.
 
 ## First widget
 
@@ -48,13 +48,13 @@ To start directly in the installed folder, run `& $bar --new-mod my-widget | Out
 | Field | Meaning |
 | --- | --- |
 | `version` | Required integer `1` |
-| `name` | Required name in the editor and popover, up to 26 characters |
+| `name` | Required name in the editor and center panel, up to 26 characters |
 | `text` | Required single-line template for the pill, up to 128 characters |
 | `side` | Initial placement, `left`, `right` (default), or `hidden`. Existing layout and hide choices take precedence |
 | `icon` | Optional white Fluent glyph from the list below |
 | `meter` | Optional progress bar. Use a field name without braces |
 | `open` | Name of a built-in panel to toggle when clicked |
-| `rows` | Up to eight rows in a native popover instead of a direct `open` action |
+| `rows` | Up to eight rows in the center island. Omit the top-level `open` when using rows. Escape from a row's destination returns to the widget |
 
 Each row needs a `label` of up to 32 characters. Its optional fields are `value` (a template), `meter` and `open`. Use Up, Down and Enter to choose an action or Escape to dismiss. Keep labels short. Long content is truncated to fit. Unknown properties and unsupported fields fail validation. Each file is limited to 32 KiB. Up to 16 widgets can be active. Native widgets load first, then JSON widgets in filename order.
 

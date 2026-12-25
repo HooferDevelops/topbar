@@ -1,6 +1,6 @@
 # Native Topbar widgets
 
-A Rust `cdylib` can use any Rust dependency, draw a pill and a custom popover, handle input and wake the bar from a worker. Topbar renders everything through Direct2D. The SDK has no dependencies. No plugin runtime or separate process is started.
+A Rust `cdylib` can use any Rust dependency, draw a pill and a custom center island panel, handle input and wake the bar from a worker. Topbar renders everything through Direct2D. The SDK has no dependencies. No plugin runtime or separate process is started.
 
 **Only install DLLs you trust.** Plugins execute in the Topbar process with your permissions. A faulty plugin can stall or crash the entire bar. The simulator also runs native code when given a `plugin` command. Review the source and dependencies before building or running one.
 
@@ -72,16 +72,31 @@ Delete or move the faulty DLL while Topbar is stopped. Close the recovery instan
 
 ## Drawing and background work
 
-- Implement `Widget` and `Default`, then call `topbar_sdk::export!(MyWidget)` once. The host calls the versioned C export `topbar_widget_v2` and accepts legacy `topbar_widget_v1` DLLs. Use the SDK from this checkout. Build for the same Windows architecture as Topbar.
-- Choose a name of 1–26 characters, a [supported icon](../MODS.md), a width of 32–512 and optionally a popup from 120×48 to 680×720. A zero-sized popup disables automatic opening. Leave the pill's click area to Topbar when using a popup. The bar handles layout, glass, opening the popup, Escape and editing.
+- Implement `Widget` and `Default`, then call `topbar_sdk::export!(MyWidget)` once. This SDK exports `topbar_widget_v3`. Topbar also accepts v1 and v2 DLLs. Use the SDK shipped with your executable and build for the same Windows architecture.
+- Choose a name of 1–26 characters, a [supported icon](../MODS.md) and a width of 32–512. Set `const PANEL: [f32; 2]` to a size from 120×48 to 680×720 and implement `fn panel(&mut self, ui: &Ui)` for details. Omit both for a display-only pill.
+- Leave the pill click to Topbar. The center island expands into your panel and handles glass, focus, Escape, outside clicks and a second click on the pill. Use `ui.close()` to dismiss it after an action. Existing DLLs and older source using `POPUP` and `popup` also open in the center island.
 - `Ui` coordinates are local logical pixels. Rectangles use `[x, y, width, height]`. The pill is 34 tall. Use `ui.theme()` for RGBA colors, `icon`, `text`, `fill`, `line`, `progress`, `spring` and `button`. Use stable numeric IDs per spring and button. Pair buttons with a keyboard path using `ui.key(13)` for Enter. Call `ui.close()` to dismiss.
-- Keep `Default`, `pill` and `popup` fast. Read immutable data or try a channel without blocking. Do file, network and expensive work on a worker. Set timeouts, bound response size and allow one request at a time. Send the new value through a channel and invoke the function from `ui.waker()`. Never retain a frame or UI reference. Use `ui.time()` and `ui.repaint_after(seconds)` for scheduling. Avoid continuous redraw loops.
+- Keep `Default`, `pill` and `panel` fast. Read immutable data or try a channel without blocking. Do file, network and expensive work on a worker. Set timeouts, bound response size and allow one request at a time. Send the new value through a channel and invoke the function from `ui.waker()`. Never retain a frame or UI reference. Use `ui.time()` and `ui.repaint_after(seconds)` for scheduling. Avoid continuous redraw loops.
 - In `ui.demo()`, return sample data before touching files, credentials, environment or the network. Never embed credentials in the DLL, config examples, screenshots or logs.
 - A normal unwinding Rust panic in a draw method disables that widget. Memory errors, aborts, hangs and code running outside drawing callbacks are outside this protection.
 
+### Fit a pill to its content
+
+`WIDTH` is the initial width. In `pill()`, measure the full strings, include padding and gaps, and request a target independent of the current width. Topbar rounds up, limits the result to 32–512 logical pixels and animates the change. Call the same method on successive frames. An unchanged target schedules no work.
+
+```rust
+let title = ui.text_width(name, 14.0).min(132.0);
+let number = ui.text_width(count, 14.0);
+ui.set_pill_width(12.0 + title + 8.0 + number + 12.0);
+ui.text([12.0, 0.0, title, 34.0], name, 14.0, ui.theme().dim);
+ui.text([20.0 + title, 0.0, number, 34.0], count, 14.0, ui.theme().text);
+```
+
+For a thumbnail, call `ui.image_rgba([8., 7., 20., 20.], key, [w, h], &pixels, 5.)` and include its space in the layout. Use a stable `u64` key per image revision. The host caches four images per view. Supply tightly packed straight-alpha RGBA8 data up to 160×160 pixels. Decode and resize on a worker. The method returns false for invalid dimensions or buffer length. Provide a simple fallback, and use local sample pixels in demo mode.
+
 ## Game stats
 
-[Game stats](../examples/plugins/game_stats/src/lib.rs) displays concurrent players, total visits and the last 24 samples. It requests public data from the [Roblox games API](https://create.roblox.com/docs/cloud/reference/domains/games) every two minutes by default while drawing, or on Refresh. The simulator uses fictional values. A network failure keeps the last reading and shows a status in the popup.
+[Game stats](../examples/plugins/game_stats/src/lib.rs) displays concurrent players, total visits and the last 24 samples. It requests public data from the [Roblox games API](https://create.roblox.com/docs/cloud/reference/domains/games) every two minutes by default while drawing, or on Refresh. The simulator uses fictional values. A network failure keeps the last reading and shows a status in the center panel.
 
 ```powershell
 $bar = (Get-Process -Name topbar | Select-Object -First 1).Path

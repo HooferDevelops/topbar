@@ -4,7 +4,7 @@ Use **Settings → Mods** to install a widget, switch it on or off, or change it
 
 ## Choose a starting point
 
-- [Write a JSON widget](docs/MODS.md) for a pill, meter, shortcut or popover. Try [Tasks](docs/examples/mods/tasks.json), [Vitals](docs/examples/mods/vitals.json) or [Build](docs/examples/mods/build.json) with its [sample data](docs/examples/mods/build.data.json).
+- [Write a JSON widget](docs/MODS.md) for a pill, meter, shortcut or center island panel. Try [Tasks](docs/examples/mods/tasks.json), [Vitals](docs/examples/mods/vitals.json) or [Build](docs/examples/mods/build.json) with its [sample data](docs/examples/mods/build.data.json).
 - [Build a native Rust plugin](docs/plugin-sdk/README.md) for custom drawing, buttons, API requests and background work. The [starter](docs/plugin-sdk/starter.rs) and [Game stats example](docs/examples/plugins/game_stats/src/lib.rs) use the included [SDK](docs/plugin-sdk/src/lib.rs).
 
 The `docs` folder is a self-contained workspace. Open PowerShell there for the guide commands. Keep Topbar running for previews. Rust plugins also need a Rust toolchain for Windows.

@@ -4,15 +4,17 @@ This folder is a live Topbar installation. When the user asks you to make a widg
 
 ## Keep the design minimal
 
-- Start with the one thing the user wants to see at a glance. Build one pill. Add a popup only for useful detail or an action. Follow explicit requests and preserve existing functionality when simplifying a design.
-- **Pill** — Show the primary value with one identifying cue, such as a short name or a monochrome icon. Omit redundant labels, decorative dots, badges and extra meters. Give the value room before shortening a name.
-- **Popup** — Use Topbar's existing background. Draw directly on it. Group content with alignment, spacing and type size. Avoid nested cards, inner pills, boxed charts, decorative dividers and footers. Use theme colors and reserve accents for meaningful changes or actions.
+- Start with the one thing the user wants to see at a glance. Build one pill. Put useful details and actions in the expanding **center island**. Follow explicit requests and preserve existing functionality when simplifying a design.
+- **Pill** — Show the primary value with one identifying cue, such as a short name or a monochrome icon. Omit redundant labels, decorative dots, badges and extra meters. Keep a small, consistent gap. Measure variable text with `ui.text_width(text, size)` and call `ui.set_pill_width(total)` from Rust `pill()`. Topbar animates the width. Cap long names and keep the value visible. For requested artwork use `ui.image_rgba` with a stable key and a small thumbnail decoded off the UI thread.
+- **Center panel** — Draw directly on the island's background. Keep content clear of its rounded corners. Group content with alignment, spacing and type size. Avoid nested cards, inner pills, boxed charts, decorative dividers and footers. Use theme colors and reserve accents for meaningful changes or actions.
 - **Text** — Keep units and context needed to read the data. Skip subtitles, instructions, duplicate values and routine status like “Live”, “Online” or “Every 1m”. Keep IDs and refresh intervals in settings. Flag stale, missing or failed data briefly where the value appears.
 - **Controls** — Include only useful actions. Show navigation only when there are multiple items. Prefer a compact built-in icon with a comfortable hit area and keyboard access. Avoid a full row for a secondary action.
 
 For example, a rotating game widget could show `Crystal Caverns  1.3M` in the pill. On open, show the game name, precise player count and a single unboxed trend line. Keep game switching discreet. Use the SDK examples for implementation details. Apply these design defaults even when an example contains extra UI.
 
 ## Pick the implementation
+
+Topbar handles pill clicks, the center island animation, focus and dismissal. Use JSON `rows` for a custom center panel or `open` for a built-in panel. For Rust, set `const PANEL: [f32; 2]` and implement `fn panel(&mut self, ui: &Ui)`. Keep coordinates local to the panel. Never build a separate window or attach a popup below the pill.
 
 - Use [JSON](docs/MODS.md) for built-in values, meters, shortcuts, lists and values from a local `.data.json` file. See [Vitals](docs/examples/mods/vitals.json) and [Build](docs/examples/mods/build.json).
 - Use a [native Rust plugin](docs/plugin-sdk/README.md) for custom drawing, controls, API calls or other code. The [SDK source](docs/plugin-sdk/src/lib.rs) defines the drawing and settings APIs. [Game stats](docs/examples/plugins/game_stats/src/lib.rs) demonstrates fetching data and drawing a chart. DLLs run with the user's permissions even in preview. Review code before executing it and never load an untrusted binary.
@@ -73,7 +75,7 @@ if ($LASTEXITCODE) { throw 'Preview failed' }
 
 Open the PNG and check visibility, spacing, clipping and contrast. A settled static widget should report `rest: {}`. For interactive widgets, read the pill's center coordinates from the image. Repeat the simulation replacing `rest 2` with `click X Y; wait 0.6; shot .work/$id-open.png` using those numbers. Inspect that image too. Exercise actions with clicks and keys such as `key down; key enter`. Fix issues and rerun checks before installing.
 
-Review the screenshots at actual size with long names, large numbers and missing data. For each label, background and control, ask what the user would lose if it disappeared. Remove anything that adds no information or action. Shrink the layout to fit, then render and inspect it again.
+Verify that clicking the pill expands the island at the top center of the screen and Escape restores the previous activity. Review at actual size with long names, large numbers and missing data. Remove anything that adds no information or action. Shrink the layout to fit, then render and inspect it again.
 
 ## Install and verify
 
