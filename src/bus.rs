@@ -33,6 +33,14 @@ pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
     }
 }
 
+thread_local! {
+    static SENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// Commands sent from this thread so far. Tells the bar whether a pill acted on a click.
+pub fn sent() -> u32 {
+    SENT.get()
+}
+
 /// Command channel into a service thread: `static CH: Chan<MyCmd> = Chan::new();`
 /// The service calls `CH.open()` once; anyone may `CH.send(..)`, which is a no-op until then.
 pub struct Chan<T: 'static>(OnceLock<Sender<T>>);
@@ -47,6 +55,7 @@ impl<T: Send> Chan<T> {
         rx
     }
     pub fn send(&self, v: T) {
+        SENT.set(SENT.get().wrapping_add(1));
         if let Some(tx) = self.0.get() {
             let _ = tx.send(v);
         }

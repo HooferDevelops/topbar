@@ -61,6 +61,7 @@ impl Sim {
             std::thread::sleep(std::time::Duration::from_millis(16));
         } else {
             self.app.s.now += chrono::Duration::microseconds((DT * 1e6) as i64);
+            self.app.s.cfg = crate::config::get();
         }
         self.app.frame(&self.target.surface, self.scale, DT, Some(&self.bg))?;
         Ok(())

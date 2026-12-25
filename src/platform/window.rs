@@ -155,7 +155,10 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             P.with_borrow_mut(|p| p.quit = true);
             return LRESULT(0);
         }
-        WM_ENDSESSION if wp.0 != 0 => taskbar::restore(),
+        WM_ENDSESSION if wp.0 != 0 => {
+            config::flush();
+            taskbar::restore()
+        }
         WM_ERASEBKGND => return LRESULT(1),
         _ if m == TASKBAR_MSG.with(|t| *t) => P.with_borrow_mut(|p| p.explorer = true),
         _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
@@ -318,6 +321,7 @@ pub fn run() -> Result<()> {
 
     let r = sh.pump();
 
+    config::flush();
     taskbar::restore();
     hotkey::stop(input);
     dragdrop::revoke(input);
@@ -506,9 +510,6 @@ impl Shell {
             self.dirty |= n > 0 || self.app.s.request.is_some();
             if !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg) {
                 let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
-                if old.font != self.cfg.font {
-                    return Ok(true);
-                }
                 if (old.monitor, old.scale, old.reserve_space) != (self.cfg.monitor, self.cfg.scale, self.cfg.reserve_space) {
                     self.relayout();
                 }

@@ -168,6 +168,13 @@ impl Gfx {
         }
     }
 
+    /// Switches the text font; a name that is not installed selects the default.
+    pub fn set_font(&mut self, family: &str) {
+        if let Ok(t) = text::TextCache::new(&self.dw, family) {
+            self.text = t;
+        }
+    }
+
     pub fn dc(&self) -> &ID2D1DeviceContext {
         self.dcs.last().unwrap()
     }

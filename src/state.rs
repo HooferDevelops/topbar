@@ -36,6 +36,8 @@ pub struct State {
     pub osd: Option<Osd>,
     /// The island shows something other than the clock.
     pub island_busy: bool,
+    /// Pills are being rearranged on the bar.
+    pub edit_bar: bool,
     /// Set by services to open or close a panel from outside the UI (hotkeys, timers).
     pub request: Option<Request>,
 }
@@ -108,6 +110,7 @@ impl State {
             wallpaper: Default::default(),
             osd: None,
             island_busy: false,
+            edit_bar: false,
             request: None,
         }
     }

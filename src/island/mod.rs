@@ -134,6 +134,7 @@ pub trait Compact {
 /// Highest priority first. The clock is always active.
 fn activities() -> Vec<Box<dyn Compact>> {
     vec![
+        Box::new(settings::EditCompact),
         Box::new(timer::Ringing),
         Box::new(notifications::CodeCompact),
         Box::new(notifications::NoteCompact::default()),
@@ -398,11 +399,15 @@ impl Island {
                 let live = ui.enabled() && self.open.is_none();
                 let q = ui.scope("island", |ui| ui.interact("bg", r));
                 let c = &mut self.compact[i];
-                let before = ui.cmds.len();
+                let (before, sent) = (ui.cmds.len(), crate::bus::sent());
                 ui.scope(("compact", i), |ui| c.ui(ui, r, s));
                 if live && q.clicked && ui.cmds.len() == before {
                     let p = c.target();
                     ui.cmd(Cmd::Open(p));
+                }
+                let hit = ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y));
+                if live && hit && ui.input.released[1] && !s.edit_bar && (before, sent) == (ui.cmds.len(), crate::bus::sent()) {
+                    ui.cmd(Cmd::Popover(r, settings::menu()));
                 }
                 let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
                 for j in i + 1..self.compact.len() {
@@ -439,12 +444,15 @@ impl Island {
             });
             ui.set_disabled(false);
         }
+        // An open popover has the keyboard.
+        let keys = if self.has_popover() { std::mem::take(&mut ui.input.keys) } else { vec![] };
         let k = anim::ease_out((self.t - IN_DELAY) / IN);
         if k > 0.0 {
             let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: (0.0, (1.0 - k) * 6.0), ..Default::default() };
             let (face, r) = (self.face, place(self.target));
             ui.layer(l, |ui| self.draw_face(face, ui, r, s));
         }
+        ui.input.keys.extend(keys);
         if self.open.is_some() && ui.key(vk::ESC) {
             if self.has_popover() { self.close_popover(ui) } else { self.go_back(ui, s) }
         }
@@ -453,6 +461,13 @@ impl Island {
             let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
             if p.closing {
                 ui.set_disabled(true);
+            }
+            if self.open.is_some() {
+                // The shape pass is underneath the panel's content, so draw the background again.
+                let th = ui.theme;
+                ui.layer(Layer { opacity: 0.55 * k, blur: 12.0, offset: (0.0, 6.0), ..Default::default() }, |ui| ui.fill(p.now, 16.0, black(1.0)));
+                ui.fill(p.now, 16.0, th.panel_top.mix(th.card_hover.alpha(1.0), 0.05).alpha(k));
+                ui.stroke(p.now, 16.0, 1.0, white(0.08 * k));
             }
             ui.layer(Layer { opacity: k, blur: (1.0 - k) * 6.0, clip: Some((p.now, 16.0)), ..Default::default() }, |ui| {
                 ui.scope("popover", |ui| {
