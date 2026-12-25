@@ -232,7 +232,7 @@ pub fn run(script: &str) -> Result<()> {
                 sim.app.s.notes.items.insert(0, note.clone());
                 sim.app.s.notes.popup = Some((note, t + 5.0));
             }
-            "code" => sim.app.s.notes.code = Some(notifications::Code { code: a, app: "Messages".into(), from: t, until: t + 30.0 }),
+            "code" => sim.app.s.notes.code = Some(notifications::Code { code: a, from: t, until: t + 30.0 }),
             "apps" => apps::sim(&mut sim.app.s, &a),
             "osd" => {
                 let kind = if a.starts_with("br") {

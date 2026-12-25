@@ -16,9 +16,6 @@ pub fn open(target: &str) {
 pub fn open_with(target: &str, args: &str) {
     exec(w!("open"), target, args);
 }
-pub fn run_as_admin(target: &str) {
-    exec(w!("runas"), target, "");
-}
 /// Shows a file in Explorer.
 pub fn reveal(path: &std::path::Path) {
     open_with("explorer.exe", &format!("/select,\"{}\"", path.display()));

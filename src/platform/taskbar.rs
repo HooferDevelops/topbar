@@ -335,7 +335,7 @@ mod tests {
             self.bars.borrow().iter().map(|b| b.0).collect()
         }
         fn visible(&self, bar: isize) -> bool {
-            self.bars.borrow().iter().any(|b| *b == (bar, true))
+            self.bars.borrow().contains(&(bar, true))
         }
         fn show(&self, bar: isize, on: bool) {
             self.changes.set(self.changes.get() + 1);

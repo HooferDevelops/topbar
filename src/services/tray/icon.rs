@@ -1,16 +1,9 @@
-//! HICON to `Image`.
-use crate::gfx::Image;
+//! Pixels of an HICON.
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, HICON, ICONINFO};
 
-/// Reads an icon at its own size, with its transparency: the alpha channel if it has one, else
+/// Reads an icon at its own size as straight-alpha RGBA: the alpha channel if it has one, else
 /// its mask. The caller keeps ownership. Works for icons of other programs too.
-pub fn icon_to_image(icon: HICON) -> Option<Image> {
-    let (w, h, px) = pixels(icon)?;
-    Some(Image::from_rgba(w, h, px))
-}
-
-/// Straight-alpha RGBA.
 pub fn pixels(icon: HICON) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut i = ICONINFO::default();
@@ -162,11 +155,11 @@ mod tests {
     #[test]
     fn system_icon_has_straight_alpha() {
         let i = unsafe { LoadIconW(None, IDI_WARNING) }.unwrap();
-        let img = icon_to_image(i).unwrap();
-        assert!(img.w >= 16 && img.w == img.h);
+        let (w, h, px) = pixels(i).unwrap();
+        assert!(w >= 16 && w == h);
         // Soft edges brighter than their alpha can only be straight, not premultiplied.
-        assert!(img.px.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 250 && p[0] > p[3]));
-        assert!(icon_to_image(HICON::default()).is_none());
+        assert!(px.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 250 && p[0] > p[3]));
+        assert!(pixels(HICON::default()).is_none());
     }
 
     #[test]

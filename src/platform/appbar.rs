@@ -1,5 +1,5 @@
 //! Reserves the strip of screen under the bar.
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
@@ -27,10 +27,4 @@ pub fn reserve(hwnd: HWND, registered: &mut bool, area: Option<(RECT, i32)>) {
         d.rc.bottom = d.rc.top + height;
         SHAppBarMessage(ABM_SETPOS, &mut d);
     }
-}
-/// Keeps the reservation ordered correctly among other appbars.
-pub fn notify_activate(hwnd: HWND) {
-    let mut d = data(hwnd);
-    d.lParam = LPARAM(1);
-    unsafe { SHAppBarMessage(ABM_ACTIVATE, &mut d) };
 }

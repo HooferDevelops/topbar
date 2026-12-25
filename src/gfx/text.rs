@@ -8,7 +8,6 @@ use windows::core::{HSTRING, Interface, w};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Font {
     Text,
-    Mono,
     Icon,
 }
 
@@ -107,9 +106,6 @@ impl T {
     pub const fn clip(self) -> T {
         T { clip: true, ..self }
     }
-    pub const fn tracking(self, tracking: f32) -> T {
-        T { tracking, ..self }
-    }
     /// Fixed-width digits.
     pub const fn tabular(self) -> T {
         T { tabular: true, ..self }
@@ -186,7 +182,6 @@ impl TextCache {
             let family = match t.font {
                 Font::Text if t.size >= 20.0 => self.display.clone(),
                 Font::Text => self.text.clone(),
-                Font::Mono => HSTRING::from("Cascadia Mono"),
                 Font::Icon => HSTRING::from("Segoe Fluent Icons"),
             };
             let f = dw.CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, t.size, w!("en-us"))?;

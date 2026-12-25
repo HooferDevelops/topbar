@@ -816,7 +816,7 @@ mod tests {
         use crate::services::notifications::Code;
         let mut r = Rig::new();
         let code = |r: &mut Rig, ago| {
-            r.app.s.notes.code = Some(Code { code: "482913".into(), app: String::new(), from: f64::INFINITY, until: f64::INFINITY });
+            r.app.s.notes.code = Some(Code { code: "482913".into(), from: f64::INFINITY, until: f64::INFINITY });
             r.app.s.notes.code_at = Some(r.app.s.now - Duration::seconds(ago));
             r.app.s.notes.copied = false;
             r.run(0.5);

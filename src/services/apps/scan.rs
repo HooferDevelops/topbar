@@ -139,7 +139,7 @@ fn behind_ghost(h: HWND) -> HWND {
     type F = unsafe extern "system" fn(HWND) -> HWND;
     unsafe {
         let f = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| GetProcAddress(m, s!("HungWindowFromGhostWindow")));
-        let real = f.map(|f| std::mem::transmute::<_, F>(f)(h)).unwrap_or_default();
+        let real = f.map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, F>(f)(h)).unwrap_or_default();
         if real.is_invalid() { h } else { real }
     }
 }

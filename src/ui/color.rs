@@ -45,9 +45,6 @@ impl Color {
         let l = |a: f32, b: f32| a + (b - a) * t;
         Color { r: l(self.r, o.r), g: l(self.g, o.g), b: l(self.b, o.b), a: l(self.a, o.a) }
     }
-    pub fn luma(self) -> f32 {
-        0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b
-    }
     /// OKLCH: lightness 0..1, chroma ~0..0.37, hue radians.
     pub fn to_oklch(self) -> (f32, f32, f32) {
         let (r, g, b) = (to_lin(self.r), to_lin(self.g), to_lin(self.b));

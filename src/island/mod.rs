@@ -417,7 +417,13 @@ impl Island {
         }
         let (below, above) = (p.anchor.bottom().max(TOP + H) + 8.0, p.anchor.y - h - 8.0);
         let low = s.screen.h - h - 8.0;
-        let y = if below <= low { below } else if above > TOP { above } else { low.max(8.0) };
+        let y = if below <= low {
+            below
+        } else if above > TOP {
+            above
+        } else {
+            low.max(8.0)
+        };
         let place = |cx: f32, w: f32, h: f32| rect((cx - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
         p.target = place(p.anchor.cx(), w, h);
         let k = p.on.v;

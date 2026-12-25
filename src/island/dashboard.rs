@@ -616,7 +616,7 @@ mod tests {
         for c in [white(1.0), hex(0xFF0000), hex(0x00FF66), black(1.0), hex(0x3366FF)] {
             let art = Image::from_rgba(4, 4, [c.r, c.g, c.b, 1.0].map(|v| (v * 255.0) as u8).repeat(16));
             for i in [paint_light(Some(&art), c), paint_light(None, c)] {
-                assert!(i.px.chunks_exact(4).all(|p| Color::rgb(p[0] as f32, p[1] as f32, p[2] as f32).luma() < 90.0));
+                assert!(i.px.chunks_exact(4).all(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * (p[2] as f32) < 90.0));
             }
         }
     }

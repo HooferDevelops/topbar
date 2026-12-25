@@ -46,7 +46,8 @@ impl Anim {
             self.v += self.vel * h;
             left -= h;
         }
-        let eps = 0.001 * target.abs().clamp(1.0, 20.0);
+        // Large values cannot get closer than an f32 can tell apart.
+        let eps = (0.001 * target.abs().clamp(1.0, 20.0)).max(target.abs() * 8.0 * f32::EPSILON);
         if (self.v - target).abs() < eps && self.vel.abs() < eps * 20.0 {
             self.v = target;
             self.vel = 0.0;

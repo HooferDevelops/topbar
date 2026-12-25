@@ -393,10 +393,6 @@ impl Feed {
             }
         }
     }
-
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
 }
 
 /// The window events are expanded for: about 3 months back to 13 months ahead.

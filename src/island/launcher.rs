@@ -86,10 +86,6 @@ impl View for Tracked {
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         self.open.set(ui.enabled());
-        // Lies on top of the panel, so it needs a surface of its own.
-        let th = ui.theme;
-        ui.fill_gradient(r, 16.0, (r.x, r.y), (r.x, r.bottom()), &[(0.0, th.panel_top.mix(white(1.0), 0.05).alpha(1.0)), (1.0, th.panel_bottom.mix(white(1.0), 0.05).alpha(1.0))]);
-        ui.stroke(r.inset(0.5), 15.5, 1.0, white(0.09));
         self.menu.ui(ui, r, s);
     }
 }

@@ -60,7 +60,6 @@ pub struct Note {
 #[derive(Clone, Debug, Default)]
 pub struct Code {
     pub code: String,
-    pub app: String,
     /// Infinite, like `until`, before the island has shown it.
     pub from: f64,
     pub until: f64,
@@ -299,7 +298,7 @@ impl Service {
                 continue;
             }
             match cfg.notifications.codes.then(|| codes::find(&n.title, &n.body)).flatten() {
-                Some(c) => code = Some((Code { code: c, app: n.app, from: f64::INFINITY, until: f64::INFINITY }, n.at)),
+                Some(c) => code = Some((Code { code: c, from: f64::INFINITY, until: f64::INFINITY }, n.at)),
                 None if cfg.notifications.popups => popups.push(n),
                 None => {}
             }

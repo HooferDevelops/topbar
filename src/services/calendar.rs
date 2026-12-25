@@ -88,10 +88,6 @@ pub struct Edit {
 }
 
 impl Event {
-    /// Id of the stored event this one comes from.
-    pub fn series(&self) -> &str {
-        if self.remote { &self.id } else { series(&self.id) }
-    }
     pub fn days(&self) -> i64 {
         (self.end.date_naive() - self.start.date_naive()).num_days()
     }

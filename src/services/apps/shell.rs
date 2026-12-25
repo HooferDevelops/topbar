@@ -72,9 +72,6 @@ impl Resolver {
     pub fn new() -> Resolver {
         Resolver(unsafe { CoCreateInstance(&RESOLVER, None, CLSCTX_INPROC_SERVER) }.ok())
     }
-    pub fn available(&self) -> bool {
-        self.0.is_some()
-    }
     fn window(&self, h: HWND) -> Option<(String, bool)> {
         unsafe {
             let (mut id, mut a, mut explicit, mut c) = (PWSTR::null(), BOOL(0), BOOL(0), BOOL(0));
@@ -704,6 +701,6 @@ mod tests {
             println!("{p}: {} {:?}", file_title(Path::new(p)), i.map(|i| (i.w, i.h)));
         }
         println!("generic {:?}", generic_icon().map(|i| (i.w, i.h)));
-        println!("resolver {}", Resolver::new().available());
+        println!("resolver {}", Resolver::new().0.is_some());
     }
 }

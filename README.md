@@ -107,6 +107,7 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 | `launcher.search_name` | `"Google"` | |
 | `launcher.files` | `true` | Find files |
 | `focus.work_min`, `focus.break_min` | `25`, `5` | |
+| `focus.rounds` | `4` | |
 | `focus.mute_notifications` | `true` | |
 | `wallpaper.folder` | `""` | Empty is Pictures |
 

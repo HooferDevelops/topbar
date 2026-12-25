@@ -78,7 +78,7 @@ pub fn run() {
 
 /// Explorer's taskbar window. `FindWindow("Shell_TrayWnd")` can return the stand-in, so code
 /// that wants the real one has to ask here.
-pub fn explorer_taskbar() -> Option<HWND> {
+fn explorer_taskbar() -> Option<HWND> {
     unsafe {
         let shell = pid_of(GetShellWindow());
         let mut h = None;

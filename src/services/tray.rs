@@ -15,11 +15,6 @@ mod icon;
 mod table;
 mod wire;
 
-#[allow(unused_imports)]
-pub use host::explorer_taskbar;
-#[allow(unused_imports)]
-pub use icon::icon_to_image;
-
 use crate::bus::Chan;
 use crate::gfx::Image;
 use crate::ui::Rect;

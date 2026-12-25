@@ -12,9 +12,7 @@ pub use anim::{Anim, Spring};
 pub use color::{Color, black, hex, white};
 pub use geom::{Rect, lerp, rect};
 pub use input::{Input, Key, vk};
-#[allow(unused_imports)]
 pub use menu::{Item, Menu};
-#[allow(unused_imports)]
 pub use textedit::EditOpts;
 pub use theme::Theme;
 
@@ -106,7 +104,6 @@ pub struct Ui {
     pub(crate) ambient: bool,
     repaint_at: f64,
     frame: u64,
-    hand: bool,
     /// Caret rect of the focused text field, for IME placement.
     pub ime: Option<Rect>,
 }
@@ -141,7 +138,6 @@ impl Ui {
             ambient: false,
             repaint_at: f64::INFINITY,
             frame: 0,
-            hand: false,
             ime: None,
         }
     }
@@ -156,7 +152,6 @@ impl Ui {
         self.animating = false;
         self.ambient = false;
         self.repaint_at = f64::INFINITY;
-        self.hand = false;
         self.ime = None;
         let m = &mut self.mem;
         let top = |v: &[(u64, Rect)], p: Option<(f32, f32)>| p.and_then(|(x, y)| v.iter().rev().find(|h| h.1.contains(x, y))).map_or(0, |h| h.0);
@@ -304,9 +299,6 @@ impl Ui {
         };
         out.hover_t = self.toggle_t(("hover", id), hovered);
         out.press_t = self.toggle_t(("press", id), held && hot);
-        if hovered {
-            self.hand = true;
-        }
         out
     }
     /// True once if this key was pressed; consumes it. `vk::*`
@@ -324,9 +316,6 @@ impl Ui {
             }
             None => false,
         }
-    }
-    pub fn wants_hand(&self) -> bool {
-        self.hand
     }
     pub fn hit_rects(&self) -> impl Iterator<Item = &Rect> {
         self.mem.hits_next.iter().map(|h| &h.1)
