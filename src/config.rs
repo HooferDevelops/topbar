@@ -203,6 +203,7 @@ fn set(c: Config, save: bool) {
     let c = Arc::new(c);
     *cell().write().unwrap() = c.clone();
     crate::bus::post(move |s| s.cfg = c);
+    crate::services::calendar::CMD.send(crate::services::calendar::CalCmd::Config);
 }
 /// In-memory only; used by the simulator.
 pub fn set_for_sim(c: Config) {

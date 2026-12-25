@@ -373,6 +373,8 @@ impl Island {
             return;
         }
         let y = p.anchor.bottom().max(TOP + H) + 8.0;
+        let above = p.anchor.y - h - 8.0;
+        let y = if y + h > s.screen.h - 8.0 && above > TOP { above } else { y };
         let place = |w: f32, h: f32| rect((p.anchor.cx() - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
         p.target = place(w, h);
         let k = p.on.v;
@@ -453,6 +455,16 @@ impl Island {
             let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
             if p.closing {
                 ui.set_disabled(true);
+            }
+            if self.open.is_some() {
+                // Shapes are drawn below all content; cover the panel's.
+                let th = ui.theme;
+                ui.layer(Layer { opacity: 0.45 * k, blur: 9.0, ..Default::default() }, |ui| ui.fill(p.now.offset(0.0, 5.0), 16.0, black(1.0)));
+                ui.layer(Layer { opacity: k, ..Default::default() }, |ui| {
+                    let stops = [(0.0, th.panel_top.mix(white(1.0), 0.05).alpha(1.0)), (1.0, th.panel_top.mix(th.panel_bottom, 0.6).mix(white(1.0), 0.05).alpha(1.0))];
+                    ui.fill_gradient(p.now, 16.0, (0.0, p.now.y), (0.0, p.now.bottom()), &stops);
+                    ui.stroke(p.now, 16.0, 1.0, white(0.09));
+                });
             }
             ui.layer(Layer { opacity: k, blur: (1.0 - k) * 6.0, clip: Some((p.now, 16.0)), ..Default::default() }, |ui| {
                 ui.scope("popover", |ui| {
