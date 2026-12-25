@@ -476,7 +476,7 @@ impl Island {
         let Some((x, y)) = ui.input.mouse else { return };
         if self.has_popover() && !self.popover.as_ref().unwrap().target.contains(x, y) {
             self.close_popover(ui);
-        } else if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
+        } else if !self.has_popover() && self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
             self.close(ui, s);
         }
     }
