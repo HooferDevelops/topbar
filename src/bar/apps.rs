@@ -393,7 +393,7 @@ impl AppsPill {
         }
         let k = self.bar_on.v.clamp(0.0, 1.0);
         let (a, b) = (self.bar_x + self.bar[0].v, self.bar_x + self.bar[1].v);
-        ui.fill(rect(x0 + (a + b) * 0.5, r.y + DOT_Y, 0.0, 0.0).center((b - a).max(4.0), 3.0), 1.5, ui.theme.strong.fade(k));
+        ui.fill(rect(x0 + (a + b) * 0.5, r.y + DOT_Y, 0.0, 0.0).center((b - a).max(4.0), 3.0), 1.5, white(0.95 * k));
     }
 }
 

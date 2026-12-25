@@ -319,7 +319,9 @@ pub fn run() -> Result<()> {
     sh.frame()?;
     taskbar::apply(sh.cfg.hide_taskbar);
 
-    let r = sh.pump();
+    let up = Instant::now();
+    // Comes back after a crash, unless it crashed right away.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sh.pump())).unwrap_or_else(|_| if up.elapsed().as_secs() > 30 { Ok(true) } else { bail!("crashed") });
 
     config::flush();
     taskbar::restore();

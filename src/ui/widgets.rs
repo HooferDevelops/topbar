@@ -89,27 +89,69 @@ impl Ui {
         }
         changed
     }
-    /// Digits that roll/blur when the text changes, one glyph at a time. Returns the width.
+    /// Digits that roll and blur into each other when the text changes. Returns the width.
     pub fn rolling_text(&mut self, id: impl Hash, r: Rect, s: &str, t: T) -> f32 {
+        const DONE: f32 = 0.995;
         let id = self.id(id);
         let t = t.tabular();
-        let total = self.text_w(s, t);
-        let mut x = r.x + (r.w - total) * t.align.factor();
+        let f = self.frame;
+        let roll = self.mem.rolls.entry(id).or_default();
+        // Text that has just appeared stands still.
+        let fresh = roll.frame + 2 < f;
+        if fresh {
+            roll.was.clear();
+        }
+        if roll.now != s {
+            let old = std::mem::replace(&mut roll.now, s.into());
+            roll.was = if fresh { String::new() } else { old };
+        }
+        roll.frame = f;
+        let was = roll.was.clone();
+
         let st = T { align: crate::gfx::text::Align::Start, clip: true, ..t };
-        for (i, ch) in s.chars().enumerate() {
+        let total = self.text_w(s, t);
+        let start = |w: f32| r.x + (r.w - w) * t.align.factor();
+        let mut x = start(total);
+        let mut old = (!was.is_empty()).then(|| (was.chars(), start(self.text_w(&was, t))));
+        let mut busy = false;
+        let mut new = s.chars();
+        for i in 0.. {
+            let ch = new.next();
+            let gone = old.as_mut().and_then(|o| o.0.next());
+            if ch.is_none() && gone.is_none() {
+                break;
+            }
+            let from = if fresh { 1.0 } else { 0.0 };
+            let p = self.spring_from((id, i, ch), from, 1.0, Spring { response: 0.30 + i.min(8) as f32 * 0.05, damping: 0.9 });
+            let k = p.clamp(0.0, 1.0);
+            if let (Some(g), Some((_, ox))) = (gone, &mut old) {
+                let g = g.to_string();
+                let w = self.measure(&g, st, f32::MAX).0;
+                if gone != ch && p < DONE {
+                    let out = (1.0 - k * 1.6).max(0.0);
+                    let cell = rect(*ox, r.y, w + 4.0, r.h);
+                    self.layer(Layer { opacity: out, blur: (1.0 - out) * 4.0, offset: (0.0, -k * 8.0), ..Default::default() }, |ui| {
+                        ui.text(cell, &g, st);
+                    });
+                }
+                *ox += w;
+            }
+            busy |= p < DONE;
+            let Some(ch) = ch else { continue };
             let g = ch.to_string();
             let w = self.measure(&g, st, f32::MAX).0;
-            let p = self.spring_from((id, i, ch), 0.0, 1.0, Spring { response: 0.30 + i as f32 * 0.05, damping: 0.9 });
             let cell = rect(x, r.y, w + 4.0, r.h);
-            if p > 0.995 {
+            if p >= DONE {
                 self.text(cell, &g, st);
             } else {
-                let k = p.clamp(0.0, 1.0);
                 self.layer(Layer { opacity: k, blur: (1.0 - k) * 4.0, offset: (0.0, (1.0 - p) * 8.0), ..Default::default() }, |ui| {
                     ui.text(cell, &g, st);
                 });
             }
             x += w;
+        }
+        if !busy && let Some(r) = self.mem.rolls.get_mut(&id) {
+            r.was.clear();
         }
         total
     }

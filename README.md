@@ -85,6 +85,7 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 | `monitor` | `0` | 0 is the main display |
 | `reserve_space` | `true` | Keep windows below the bar |
 | `hide_taskbar` | `false` | |
+| `tray` | `true` | Show other programs' tray icons |
 | `hide_in_fullscreen` | `true` | |
 | `autostart` | `false` | Start with Windows |
 | `win_key` | `false` | The Windows key opens the launcher |

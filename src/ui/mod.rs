@@ -59,6 +59,14 @@ pub struct Response {
     pub press_t: f32,
 }
 
+/// Text of a `rolling_text` before and after its last change.
+#[derive(Default)]
+struct Roll {
+    was: String,
+    now: String,
+    frame: u64,
+}
+
 #[derive(Default)]
 struct Memory {
     hits: Vec<(u64, Rect)>,
@@ -71,6 +79,7 @@ struct Memory {
     press_at: (f32, f32),
     anims: HashMap<u64, (Anim, u64)>,
     edits: HashMap<u64, textedit::EditState>,
+    rolls: HashMap<u64, Roll>,
     focus: u64,
     focus_seen: bool,
 }
@@ -162,6 +171,7 @@ impl Ui {
         }
         if f % 600 == 0 {
             self.mem.anims.retain(|_, a| a.1 + 600 > f);
+            self.mem.rolls.retain(|_, r| r.frame + 600 > f);
         }
         self.input.end_frame();
     }
@@ -229,7 +239,7 @@ impl Ui {
         self.disabled == 0
     }
     pub(crate) fn set_disabled(&mut self, d: bool) {
-        if d { self.disabled += 1 } else { self.disabled -= 1 }
+        self.disabled = if d { self.disabled + 1 } else { self.disabled.saturating_sub(1) }
     }
     fn clipped(&self, r: Rect) -> Rect {
         self.clips.last().map_or(r, |c| c.intersect(&r))

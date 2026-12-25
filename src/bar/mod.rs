@@ -44,7 +44,7 @@ fn make(id: &str) -> Option<Box<dyn Pill>> {
         "ram" => Box::new(ram::Ram),
         "cpu" => Box::new(cpu::Cpu),
         "ai" => Box::new(ai::AiPill),
-        "status" => Box::new(status::Status::default()),
+        "status" => Box::new(status::Status),
         "apps" => Box::new(apps::AppsPill::default()),
         "wallpaper" => Box::new(wallpaper::WallpaperPill::default()),
         "github" => Box::new(github::GithubPill),

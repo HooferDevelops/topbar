@@ -71,7 +71,7 @@ impl Preset {
             Preset::Halves => "Halves",
             Preset::Thirds => "Thirds",
             Preset::MainStack => "Main",
-            Preset::Centered => "Centre",
+            Preset::Centered => "Center",
             Preset::Grid => "Grid",
             Preset::Columns => "Columns",
         }

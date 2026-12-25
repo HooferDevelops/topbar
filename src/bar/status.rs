@@ -7,13 +7,7 @@ use crate::state::State;
 use crate::ui::*;
 
 /// Clock (while the island shows something else), weather and battery.
-#[derive(Default)]
-pub struct Status {
-    /// Time being shown, and when it last changed, so only new digits roll in.
-    time: String,
-    same: usize,
-    at: f64,
-}
+pub struct Status;
 
 const T1: T = T::new(15.0).semibold().tabular();
 const DAY: T = T::new(15.0).medium().dim();
@@ -110,29 +104,21 @@ impl Pill for Status {
         if left {
             xb = r.right() - PAD + if cell.is_some() { 5.0 } else { 0.0 } - p.battery;
             xw = if cell.is_some() { xb - GAP } else { xb } - p.weather;
-            xc = xw + (1.0 - sky) * (p.weather + GAP) - if cell.is_some() || sky > 0.0 { GAP } else { 0.0 } - p.clock;
+            xc = xw + (1.0 - sky) * (p.weather + GAP) - GAP - p.clock;
         } else {
             xw = r.x + PAD + clock * (p.clock + GAP);
             xc = xw - p.clock - GAP;
             xb = xw + sky * (p.weather + GAP);
         }
         let l = |t: f32| Layer { opacity: t, blur: (1.0 - t) * 4.0, ..Default::default() };
-        if clock <= 0.0 {
-            self.time.clear();
-        } else {
+        if clock > 0.0 {
             let now = s.clock(s.now, false);
-            if self.time != now {
-                self.same = if self.time.is_empty() { now.len() } else { now.bytes().zip(self.time.bytes()).take_while(|(a, b)| a == b).count() };
-                (self.time, self.at) = (now.clone(), ui.time);
-            }
-            let same = if ui.time - self.at < 1.0 { self.same } else { now.len() };
             if s.island_busy {
                 Self::part(ui, r, xc, p.clock, "clock", Panel::Dashboard);
             }
             ui.layer(l(clock), |ui| {
                 ui.text(rect(xc, r.y, p.day, r.h), &day(s), DAY);
-                let w = ui.text(rect(xc + p.day, r.y, p.clock, r.h), &now[..same], T1);
-                ui.rolling_text(("time", &now), rect(xc + p.day + w, r.y, p.clock, r.h), &now[same..], T1);
+                ui.rolling_text("time", rect(xc + p.day, r.y, p.clock, r.h), &now, T1);
             });
         }
         if sky > 0.0 {

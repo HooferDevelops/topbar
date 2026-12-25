@@ -666,6 +666,7 @@ impl SettingsView {
         self.card(ui, a, "windows", |_, ui, r| {
             switch(ui, r, "Start with Windows", c.autostart, |c, on| c.autostart = on);
             switch(ui, r, "Hide taskbar", c.hide_taskbar, |c, on| c.hide_taskbar = on);
+            switch(ui, r, "Tray icons", c.tray, |c, on| c.tray = on);
             switch(ui, r, "Reserve space", c.reserve_space, |c, on| c.reserve_space = on);
             switch(ui, r, "Hide in fullscreen", c.hide_in_fullscreen, |c, on| c.hide_in_fullscreen = on);
         });
