@@ -493,6 +493,8 @@ impl Shell {
             }
             let mut n = 0;
             while let Ok(f) = self.rx.try_recv() {
+                // Frames stop while idle; updates that set a deadline need the time now.
+                self.app.s.time = self.app.ui.time + self.last.elapsed().as_secs_f64();
                 f(&mut self.app.s);
                 n += 1;
             }
