@@ -9,6 +9,8 @@ mod pins;
 mod scan;
 mod shell;
 
+pub use scan::windows_over;
+
 /// One entry of the app pill: a pinned app and/or its open windows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppItem {

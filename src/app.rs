@@ -1,5 +1,7 @@
 //! One frame of the bar, independent of where it is drawn (window or simulator).
 use crate::bar::{self, Bar};
+use crate::config::Style;
+use crate::gfx::shape::Glass;
 use crate::gfx::target::Surface;
 use crate::gfx::{Gfx, Image, Shape};
 use crate::island::Island;
@@ -13,6 +15,8 @@ pub struct App {
     pub s: State,
     bar: Bar,
     pub island: Island,
+    /// How far, in pixels, the frame is drawn below where it appears.
+    pub lift: f32,
     shapes: Vec<Shape>,
     theme_key: (Option<Color>, String, f32),
     font: String,
@@ -30,7 +34,7 @@ pub enum Outside {
 impl App {
     pub fn new(gfx: Gfx, s: State) -> App {
         let font = s.cfg.font.clone();
-        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0), font, theme_fade: None }
+        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), lift: 0.0, shapes: vec![], theme_key: (None, String::new(), -1.0), font, theme_fade: None }
     }
 
     fn refresh_theme(&mut self) {
@@ -102,8 +106,16 @@ impl App {
             let r = rect(0.0, 0.0, s.screen.w, s.screen.h);
             ui.image(bg, r, 0.0, 1.0);
             ui.end()?;
+            if let Some(b) = &ui.backdrop {
+                unsafe { ui.imm.CopyResource(&b.tex, &sf.rtv.GetResource()?) };
+                b.touch();
+            }
         }
-        ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade());
+        let glass = s.cfg.style == Style::Glass && ui.backdrop.is_some();
+        let on = ui.spring("glass-style", glass as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
+        let tint = ui.spring("glass-tint", s.cfg.tint, Spring::QUICK).clamp(0.0, 1.0);
+        let glass = ui.backdrop.as_ref().filter(|_| on > 0.0).map(|back| Glass { back, on, tint, lift: self.lift });
+        ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade(), glass);
         ui.begin(&sf.bmp, scale);
         self.bar.paint(ui, s);
         self.island.paint(ui, s);
@@ -143,6 +155,18 @@ impl App {
     /// Something is open that should get keys and close when focus is lost.
     pub fn wants_focus(&self) -> bool {
         self.island.wants_focus() || self.s.edit_bar
+    }
+    /// The strip of screen the closed bar takes up.
+    pub fn place(&self) -> Rect {
+        let half = self.bar.reach().max(100.0).min(self.s.screen.w * 0.5);
+        rect(self.s.screen.w * 0.5 - half, 0.0, half * 2.0, bar::TOP + bar::H)
+    }
+    pub fn urgent(&self) -> bool {
+        self.island.urgent(&self.s)
+    }
+    /// Backgrounds drawn in the last frame.
+    pub fn shapes(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.shapes.iter().map(|s| s.rect)
     }
     /// Resting clickable areas (rect, radius).
     pub fn regions(&self) -> Vec<(Rect, f32)> {

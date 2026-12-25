@@ -82,6 +82,9 @@ fn code_age(n: &Notes, now: DateTime<Local>) -> f64 {
 }
 
 impl Compact for CodeCompact {
+    fn urgent(&self) -> bool {
+        true
+    }
     fn active(&self, s: &State) -> bool {
         s.notes.code.as_ref().is_some_and(|c| if c.until.is_finite() { s.time < c.until } else { code_age(&s.notes, s.now) < CODE_SECS - 2.0 })
     }
@@ -242,6 +245,9 @@ impl NoteCompact {
 }
 
 impl Compact for NoteCompact {
+    fn urgent(&self) -> bool {
+        true
+    }
     fn active(&self, s: &State) -> bool {
         current(s).is_some()
     }

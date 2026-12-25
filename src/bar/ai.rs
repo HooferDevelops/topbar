@@ -12,7 +12,7 @@ const STAR: &str = "M5 0C5.500 3.200 6.800 4.500 10 5 6.800 5.500 5.500 6.800 5 
 /// Blocky critter on a 14×14 grid; the eyes are holes drawn on top.
 const CRITTER: &str = "M2 2.500h10V5h1.800v2H12v2h-1v2.200H9.600V9H8.700v2.200H7.300V9H6.700v2.200H5.300V9H4.400v2.200H3V9H2V7H.2V5H2z";
 
-/// Small robot with sparkles.
+/// Small robot with sparkles, for the panel when there is nothing to show.
 pub fn robot(ui: &mut Ui, r: Rect) {
     let k = r.w.min(r.h) / 20.0;
     let r = r.center(20.0 * k, 20.0 * k);
@@ -70,7 +70,6 @@ fn label(t: &Tool) -> String {
 }
 
 const PAD: f32 = 13.0;
-const ROBOT: f32 = 17.0;
 const MARK: f32 = 13.5;
 const RING: f32 = 21.0;
 
@@ -85,7 +84,7 @@ impl Pill for AiPill {
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
         let tools = s.ai.shown(&s.cfg.ai, s.now);
         let w: f32 = tools.iter().map(|t| tool_w(ui, t)).sum();
-        PAD * 2.0 + ROBOT + 8.0 + w + 11.0 * tools.len().saturating_sub(1) as f32
+        PAD * 2.0 + w + 11.0 * tools.len().saturating_sub(1) as f32
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let q = ui.interact("open", r);
@@ -94,9 +93,6 @@ impl Pill for AiPill {
         }
         ui.fill(r, r.h * 0.5, white(0.05 * q.hover_t));
         let mut r = r.inset_xy(PAD, 0.0);
-        let b = r.cut_left(ROBOT).center(ROBOT, ROBOT);
-        robot(ui, b.inset(0.6 * q.press_t));
-        r.cut_left(8.0);
         for t in s.ai.shown(&s.cfg.ai, s.now) {
             let w = tool_w(ui, &t);
             let mut c = r.cut_left(w);

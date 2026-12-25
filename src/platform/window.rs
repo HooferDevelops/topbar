@@ -1,14 +1,16 @@
 //! Two stacked windows: a click-through one that shows pixels, and an invisible one whose region
 //! matches the pills and panels, which receives input.
+use super::capture::{self, Capture};
+use super::reveal::{self, Cover, Look, Reveal};
 use super::{appbar, dragdrop, hotkey, taskbar};
 use crate::app::{App, Outside};
 use crate::bar;
 use crate::bus;
-use crate::config;
-use crate::gfx::{Gfx, target::WindowTarget};
+use crate::config::{self, Show, Style};
+use crate::gfx::{Gfx, backdrop::Backdrop, target::WindowTarget};
 use crate::island::Panel;
 use crate::state::{Request, State};
-use crate::ui::{Input, Key, Rect};
+use crate::ui::{Anim, Input, Key, Rect, Spring};
 use anyhow::{Result, bail};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -182,6 +184,7 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
 }
 
 struct Monitor {
+    handle: HMONITOR,
     rect: RECT,
     dpi: f32,
 }
@@ -201,27 +204,7 @@ fn monitor(index: usize) -> Monitor {
         let _ = GetMonitorInfoW(m, &mut i);
         let (mut x, mut y) = (96, 96);
         let _ = GetDpiForMonitor(m, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y);
-        Monitor { rect: i.rcMonitor, dpi: x as f32 / 96.0 }
-    }
-}
-
-/// A window that is not ours or the shell's covers the whole monitor.
-fn fullscreen_app(mon: &RECT, ours: [HWND; 2]) -> bool {
-    unsafe {
-        let f = GetForegroundWindow();
-        if f.is_invalid() || ours.contains(&f) || f == GetShellWindow() || f == GetDesktopWindow() {
-            return false;
-        }
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(f, &mut name) as usize;
-        if matches!(String::from_utf16_lossy(&name[..n]).as_str(), "WorkerW" | "Progman" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow" | "MultitaskingViewFrame")
-        {
-            return false;
-        }
-        let mut r = RECT::default();
-        let _ = GetWindowRect(f, &mut r);
-        let maximised_frame = GetWindowLongPtrW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
-        !maximised_frame && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom
+        Monitor { handle: m, rect: i.rcMonitor, dpi: x as f32 / 96.0 }
     }
 }
 
@@ -234,13 +217,30 @@ struct Shell {
     scale: f32,
     region: Vec<(Rect, f32)>,
     reserved: bool,
+    /// Off the screen altogether: nothing is drawn.
     hidden: bool,
+    reveal: Reveal,
+    /// 0 in place .. 1 above the screen
+    slide: Anim,
+    cover: Cover,
+    /// The bar came back and waits for a first look at the screen behind it.
+    waiting: Option<Instant>,
+    capture: Option<Capture>,
     prev_foreground: HWND,
     focused: bool,
     dirty: bool,
     last: Instant,
     cfg: std::sync::Arc<config::Config>,
     rx: Receiver<bus::Update>,
+    /// Picture the last still was taken of.
+    still: Option<u64>,
+}
+
+/// How far the bar slides, in logical units: itself and its shadow.
+const TRAVEL: f32 = bar::TOP + bar::H + 22.0;
+
+fn reserves(c: &config::Config) -> bool {
+    c.show == Show::Always && c.reserve_space
 }
 
 fn create(class: PCWSTR, proc: WNDPROC, ex: WINDOW_EX_STYLE) -> Result<HWND> {
@@ -261,7 +261,7 @@ fn create(class: PCWSTR, proc: WNDPROC, ex: WINDOW_EX_STYLE) -> Result<HWND> {
 
 pub fn run() -> Result<()> {
     unsafe {
-        let _single = CreateMutexW(None, true, w!("Local\\TopbarSingleInstance"))?;
+        let _single = CreateMutexW(None, true, super::mutex())?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             bail!("already running");
         }
@@ -276,10 +276,14 @@ pub fn run() -> Result<()> {
     let cfg = config::get();
     let rx = bus::init();
     let view = create(w!("TopbarView"), Some(view_proc), WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
-    let input = create(super::CLASS, Some(input_proc), WINDOW_EX_STYLE(0))?;
+    let input = create(super::class(), Some(input_proc), WINDOW_EX_STYLE(0))?;
     unsafe {
         SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
-        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        for (a, b) in
+            [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND)]
+        {
+            SetWinEventHook(a, b, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
     }
     bus::set_window(input);
 
@@ -300,6 +304,12 @@ pub fn run() -> Result<()> {
         region: vec![],
         reserved: false,
         hidden: false,
+        reveal: Reveal::default(),
+        slide: Anim::default(),
+        cover: Cover::default(),
+        waiting: None,
+        capture: None,
+        still: None,
         prev_foreground: HWND::default(),
         focused: false,
         dirty: true,
@@ -345,7 +355,7 @@ impl Shell {
         self.mon = monitor(self.cfg.monitor);
         self.scale = self.mon.dpi * self.cfg.scale;
         let r = self.mon.rect;
-        let area = self.cfg.reserve_space.then_some((r, ((bar::TOP + bar::H + 8.0) * self.scale) as i32));
+        let area = reserves(&self.cfg).then_some((r, ((bar::TOP + bar::H + 8.0) * self.scale) as i32));
         appbar::reserve(self.input, &mut self.reserved, area);
         let sc = &mut self.app.s.screen;
         sc.origin = (r.left, r.top);
@@ -358,7 +368,99 @@ impl Shell {
             let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
         }
         self.region.clear();
+        self.glass();
         self.dirty = true;
+    }
+
+    /// Sets up what glass needs, or takes it down.
+    fn glass(&mut self) {
+        let r = self.mon.rect;
+        let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let want = self.cfg.style == Style::Glass && !self.hidden;
+        if want && self.app.ui.backdrop.as_ref().is_none_or(|b| b.size != size) {
+            self.capture = None;
+            match Backdrop::new(&self.app.ui.d3d, size) {
+                Ok(b) => {
+                    let adapter = unsafe { self.app.ui.dxgi.GetAdapter() };
+                    self.capture = adapter.ok().map(|adapter| Capture::new(capture::Target { adapter, monitor: self.mon.handle, rect: r, to: b.shared }));
+                    self.app.ui.backdrop = Some(b);
+                }
+                Err(e) => crate::log!("glass: {e:#}"),
+            }
+        }
+        let Some(c) = &self.capture else { return };
+        let live = want && !self.cfg.in_screenshots;
+        // Otherwise glass would see itself.
+        let out = unsafe { SetWindowDisplayAffinity(self.view, if live { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }.is_ok();
+        c.set(match want {
+            false => capture::Mode::Off,
+            true if live && out => capture::Mode::Live,
+            true => capture::Mode::Still,
+        });
+    }
+
+    /// Decides whether the bar is on the screen. True if it has to be asked again soon.
+    fn visibility(&mut self, t: f64) -> bool {
+        let away = match self.cfg.show {
+            Show::Always => self.cfg.hide_in_fullscreen && self.cover == Cover::Fullscreen,
+            Show::Auto => self.cover != Cover::Desktop,
+            Show::Hover => true,
+        };
+        let i = &self.app.ui.input;
+        let busy = self.app.s.request.is_some() || self.app.wants_focus() || i.drag_over || (self.reveal.shown() && i.down.contains(&true));
+        let mut look = Look { away, edge: false, needed: busy || (self.cover != Cover::Fullscreen && self.app.urgent()), cover: self.cover };
+        if away && !look.needed {
+            let (o, k) = (self.app.s.screen.origin, self.scale);
+            if let Some((x, y)) = reveal::pointer().map(|p| ((p.0 - o.0) as f32 / k, (p.1 - o.1) as f32 / k)) {
+                let p = self.app.place();
+                let inside = x >= p.x - 30.0 && x < p.right() + 30.0;
+                look.edge = inside && (0.0..1.0 / k).contains(&y) && reveal::asks(self.cover);
+                look.needed = self.reveal.shown() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.app.regions().iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
+            }
+        }
+        let was = self.reveal.shown();
+        let on = self.reveal.step(t, look);
+        if on != was {
+            unsafe {
+                // Nothing on its way out takes clicks.
+                let _ = ShowWindow(self.input, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                if on && self.hidden {
+                    self.hidden = false;
+                    self.waiting = (self.cfg.style == Style::Glass).then(Instant::now);
+                    self.glass();
+                    let _ = ShowWindow(self.view, SW_SHOWNOACTIVATE);
+                    for w in [self.view, self.input] {
+                        let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
+                    }
+                }
+            }
+            if !on {
+                P.with_borrow_mut(|p| (p.mouse, p.moved, p.tracking) = (None, true, false));
+            }
+            self.dirty = true;
+        }
+        if !on && !self.hidden && self.slide.settled() && self.slide.v == 1.0 {
+            self.hidden = true;
+            let _ = unsafe { ShowWindow(self.view, SW_HIDE) };
+            self.glass();
+        }
+        away
+    }
+
+    /// Moves the bar in or out. The first look at the screen behind it takes a moment.
+    fn slide(&mut self, dt: f32) -> Result<()> {
+        if self.waiting.is_some_and(|t| t.elapsed().as_millis() > 120 || self.capture.as_ref().is_none_or(|c| c.ready())) {
+            self.waiting = None;
+        }
+        let up = !self.reveal.shown() || self.waiting.is_some();
+        let was = self.slide.v;
+        self.slide.step(up as u8 as f32, Spring { response: if up { 0.24 } else { 0.30 }, damping: 1.0 }, dt);
+        self.dirty |= !self.slide.settled() || self.waiting.is_some();
+        if self.slide.v != was {
+            self.app.lift = (self.slide.v * TRAVEL * self.scale).round();
+            self.target.lift(self.app.lift)?;
+        }
+        Ok(())
     }
 
     /// Matches the drawing surface to what is showing, so an idle bar costs little to compose.
@@ -385,10 +487,27 @@ impl Shell {
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.app.s.now = chrono::Local::now();
+        self.slide(dt)?;
+        if let (Some(c), Some(b)) = (&self.capture, &self.app.ui.backdrop)
+            && c.fresh()
+        {
+            b.touch();
+        }
         let sf = self.target.surface(&self.app.ui)?;
         let out = self.app.frame(sf, self.scale, dt, None)?;
         self.target.present()?;
         self.update_region();
+        if let Some(c) = &self.capture {
+            // Glass also shows a little of what is around it.
+            let k = self.scale;
+            let px =
+                |r: Rect| RECT { left: (r.x * k) as i32, top: (r.y * k - self.app.lift) as i32, right: (r.right() * k) as i32, bottom: (r.bottom() * k - self.app.lift) as i32 };
+            c.watch(&self.app.shapes().map(|r| px(r.inset(-24.0))).collect::<Vec<_>>());
+            let picture = self.app.s.wallpaper.thumb.as_ref().map(|t| t.id);
+            if std::mem::replace(&mut self.still, picture) != picture {
+                c.again();
+            }
+        }
         Ok(out)
     }
 
@@ -493,7 +612,8 @@ impl Shell {
 
     /// Returns true to restart.
     fn pump(&mut self) -> Result<bool> {
-        let mut check_at = Instant::now();
+        let start = Instant::now();
+        let mut check_at = start;
         // Plain timeouts are only as good as the 15.6 ms system tick.
         let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok();
         // Development aid: what keeps the bar drawing.
@@ -525,8 +645,10 @@ impl Shell {
             self.dirty |= n > 0 || self.app.s.request.is_some();
             if !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg) {
                 let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
-                if (old.monitor, old.scale, old.reserve_space) != (self.cfg.monitor, self.cfg.scale, self.cfg.reserve_space) {
+                if (old.monitor, old.scale, reserves(&old)) != (self.cfg.monitor, self.cfg.scale, reserves(&self.cfg)) {
                     self.relayout();
+                } else if (old.style, old.in_screenshots) != (self.cfg.style, self.cfg.in_screenshots) {
+                    self.glass();
                 }
                 if old.hide_taskbar != self.cfg.hide_taskbar {
                     taskbar::apply(self.cfg.hide_taskbar);
@@ -550,20 +672,21 @@ impl Shell {
                 self.app.island.close_popover(&mut self.app.ui);
                 self.dirty = true;
             }
-            if full || check_at.elapsed().as_secs() >= 2 {
+            let every = if self.cfg.show == Show::Auto { 250 } else { 2000 };
+            if full || check_at.elapsed().as_millis() >= every {
                 check_at = Instant::now();
-                let hide = self.cfg.hide_in_fullscreen && fullscreen_app(&self.mon.rect, [self.view, self.input]);
-                if hide != self.hidden {
-                    self.hidden = hide;
-                    unsafe {
-                        for w in [self.view, self.input] {
-                            let _ = ShowWindow(w, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
-                        }
+                self.cover = match self.cfg.show {
+                    Show::Auto => {
+                        let (p, m, k) = (self.app.place(), self.mon.rect, self.scale);
+                        let area = RECT { left: m.left + (p.x * k) as i32, top: m.top, right: m.left + (p.right() * k) as i32, bottom: m.top + (p.bottom() * k) as i32 };
+                        reveal::cover(&area, &m)
                     }
-                    self.dirty = true;
-                }
+                    _ if reveal::fullscreen_app(&self.mon.rect) => Cover::Fullscreen,
+                    _ => Cover::Desktop,
+                };
             }
             self.feed();
+            let polls = self.visibility(start.elapsed().as_secs_f64());
 
             let (animating, at) = self.app.ui.wants();
             let since = self.last.elapsed().as_secs_f64();
@@ -611,7 +734,12 @@ impl Shell {
                 }
                 continue;
             }
-            let ms = if self.hidden { 500.0 } else { (due * 1000.0).clamp(0.0, 2000.0) };
+            let most = match (polls, self.cfg.show) {
+                (true, _) => 33.0,
+                (_, Show::Auto) => 250.0,
+                _ => 2000.0,
+            };
+            let ms = if self.hidden { most } else { (due * 1000.0).clamp(0.0, most) };
             unsafe {
                 let more = P.with_borrow(|p| !p.buttons.is_empty() || p.woke);
                 if !more {
@@ -632,6 +760,9 @@ impl Shell {
             {
                 self.target = t;
                 self.app.ui.replace_gfx(g);
+                self.capture = None;
+                self.glass();
+                self.target.lift(self.app.lift)?;
                 self.dirty = true;
                 return Ok(());
             }

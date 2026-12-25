@@ -373,6 +373,10 @@ impl Bar {
         }
     }
 
+    /// From the outermost pill to the island, on either side.
+    pub fn reach(&self) -> f32 {
+        self.sides.iter().flatten().filter(|s| !s.target.is_empty()).map(|s| s.x.target + s.w.target).fold(0.0, f32::max)
+    }
     /// Resting rects, for mouse input.
     pub fn targets(&self) -> impl Iterator<Item = Rect> + '_ {
         self.sides.iter().flatten().map(|s| s.target).filter(|r| !r.is_empty())

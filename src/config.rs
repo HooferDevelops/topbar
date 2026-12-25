@@ -17,8 +17,16 @@ pub struct Config {
     /// Extra UI scale on top of the monitor's DPI.
     #[serde(serialize_with = "short")]
     pub scale: f32,
+    pub style: Style,
+    /// Of the solid style.
     #[serde(serialize_with = "short")]
     pub opacity: f32,
+    /// How dark glass is.
+    #[serde(serialize_with = "short")]
+    pub tint: f32,
+    /// Glass over the live screen has to be left out of screenshots and recordings, or it would see
+    /// itself. With this on it shows the wallpaper instead.
+    pub in_screenshots: bool,
     /// "wallpaper" or a hex colour such as "#b8402a".
     pub accent: String,
     pub time_24h: bool,
@@ -27,9 +35,11 @@ pub struct Config {
     pub week_start: u8,
     /// Monitor index, 0 = primary.
     pub monitor: usize,
-    /// Reserve screen space so maximised windows sit below the bar.
+    pub show: Show,
+    /// Keep maximised windows below the bar. Only with `Show::Always`.
     pub reserve_space: bool,
     pub hide_taskbar: bool,
+    /// Only with `Show::Always`; the other two always do.
     pub hide_in_fullscreen: bool,
     /// Show other programs' notification-area icons.
     pub tray: bool,
@@ -48,6 +58,25 @@ pub struct Config {
     pub launcher: LauncherCfg,
     pub focus: FocusCfg,
     pub wallpaper: WallpaperCfg,
+}
+
+/// When the bar is on the screen. A hidden one comes when the pointer touches the top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Show {
+    /// While no window is in its place.
+    #[default]
+    Auto,
+    Always,
+    /// Only for the pointer.
+    Hover,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    #[default]
+    Glass,
+    Solid,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -129,12 +158,16 @@ impl Default for Config {
             right: v("apps | wallpaper github clocks | tray quick"),
             font: String::new(),
             scale: 1.0,
+            style: Style::Glass,
             opacity: 0.94,
+            tint: 0.2,
+            in_screenshots: false,
             accent: "wallpaper".into(),
             time_24h: false,
             celsius: true,
             week_start: 0,
             monitor: 0,
+            show: Show::Auto,
             reserve_space: true,
             hide_taskbar: false,
             hide_in_fullscreen: true,
@@ -182,6 +215,7 @@ impl Config {
         let fix = |v: &mut f32, lo: f32, hi: f32, or: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { or };
         fix(&mut self.scale, 0.5, 3.0, 1.0);
         fix(&mut self.opacity, 0.2, 1.0, 0.94);
+        fix(&mut self.tint, 0.0, 1.0, 0.2);
         self.week_start = self.week_start.min(1);
         self.focus.work_min = self.focus.work_min.clamp(1, 600);
         self.focus.break_min = self.focus.break_min.clamp(1, 600);

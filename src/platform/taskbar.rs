@@ -90,7 +90,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     BUSY.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn bar_running() -> bool {
-    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\TopbarSingleInstance")) }.map(|h| unsafe { CloseHandle(h) }).is_ok()
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, super::mutex()) }.map(|h| unsafe { CloseHandle(h) }).is_ok()
 }
 
 // ---- what to do ----

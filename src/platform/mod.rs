@@ -1,9 +1,11 @@
 //! Windows integration: the overlay windows, message loop and shell hooks.
 pub mod appbar;
 pub mod autostart;
+pub mod capture;
 pub mod clipboard;
 pub mod dragdrop;
 pub mod hotkey;
+pub mod reveal;
 pub mod secret;
 pub mod shell;
 pub mod taskbar;
@@ -16,11 +18,20 @@ use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
 use windows::core::{PCWSTR, w};
 
-pub const CLASS: PCWSTR = w!("TopbarInput");
+/// A debug build with a data folder of its own is a test, and runs next to the real bar.
+fn testing() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("TOPBAR_HOME").is_some()
+}
+fn class() -> PCWSTR {
+    if testing() { w!("TopbarInputTest") } else { w!("TopbarInput") }
+}
+fn mutex() -> PCWSTR {
+    if testing() { w!("Local\\TopbarTestInstance") } else { w!("Local\\TopbarSingleInstance") }
+}
 
 /// The running bar's input window.
 pub fn main_window() -> Option<HWND> {
-    unsafe { FindWindowW(CLASS, None).ok() }
+    unsafe { FindWindowW(class(), None).ok() }
 }
 pub fn quit_running() -> anyhow::Result<()> {
     if let Some(h) = main_window() {

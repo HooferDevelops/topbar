@@ -14,9 +14,12 @@
 //!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
 //!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
 //!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
+//!   style glass|solid | tint 0..1
 //!   tray COUNT                                      (keep that many sample tray icons)
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
+use crate::config::Style;
+use crate::gfx::backdrop::Backdrop;
 use crate::gfx::target::TextureTarget;
 use crate::gfx::{Gfx, Image};
 use crate::island::Panel;
@@ -153,8 +156,10 @@ pub fn run(script: &str) -> Result<()> {
     }
     crate::config::set_for_sim(cfg.clone());
     let cfg = std::sync::Arc::new(cfg);
-    let gfx = Gfx::new(&cfg.font)?;
-    let target = TextureTarget::new(&gfx, ((size.0 * scale) as u32, (size.1 * scale) as u32))?;
+    let mut gfx = Gfx::new(&cfg.font)?;
+    let px = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+    let target = TextureTarget::new(&gfx, px)?;
+    gfx.backdrop = Some(Backdrop::new(&gfx.d3d, px)?);
     let mut s = if live { State::empty(cfg) } else { State::demo(cfg) };
     s.screen.h = size.1;
     let rx = live.then(crate::bus::init);
@@ -244,6 +249,8 @@ pub fn run(script: &str) -> Result<()> {
                 };
                 sim.app.s.osd = Some(Osd { kind, value: n.first().copied().unwrap_or(0.5), until: t + 1.6 });
             }
+            "style" => crate::config::update(|c| c.style = if a == "solid" { Style::Solid } else { Style::Glass }),
+            "tint" => crate::config::update(|c| c.tint = n[0]),
             "tray" => {
                 let all = tray::demo().icons;
                 let more = (0..n[0] as usize).zip(all.iter().cycle());

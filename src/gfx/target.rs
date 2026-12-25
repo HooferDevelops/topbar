@@ -43,7 +43,7 @@ pub struct WindowTarget {
     wait: HANDLE,
     surface: Option<Surface>,
     size: (u32, u32),
-    _comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
 
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -80,7 +80,7 @@ impl WindowTarget {
             visual.SetContent(&chain)?;
             target.SetRoot(&visual)?;
             comp.Commit()?;
-            Ok(WindowTarget { chain, wait, surface: None, size, _comp: (comp, target, visual) })
+            Ok(WindowTarget { chain, wait, surface: None, size, comp: (comp, target, visual) })
         }
     }
     pub fn size(&self) -> (u32, u32) {
@@ -104,6 +104,14 @@ impl WindowTarget {
             self.surface = Some(Surface::new(g, &tex, self.size)?);
         }
         Ok(self.surface.as_ref().unwrap())
+    }
+    /// Shows the content this many pixels higher.
+    pub fn lift(&self, px: f32) -> Result<()> {
+        unsafe {
+            self.comp.2.SetOffsetY2(-px)?;
+            self.comp.0.Commit()?;
+        }
+        Ok(())
     }
     pub fn present(&self) -> Result<()> {
         unsafe { self.chain.Present(1, DXGI_PRESENT(0)).ok()? };

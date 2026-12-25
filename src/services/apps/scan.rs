@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
@@ -153,6 +153,21 @@ fn top_windows() -> Vec<HWND> {
     let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut v as *mut _ as isize)) };
     v.retain(|h| on_taskbar(*h));
     v
+}
+
+/// An app's window reaches into this part of the screen.
+pub fn windows_over(area: &RECT) -> bool {
+    top_windows().into_iter().any(|h| unsafe {
+        if IsIconic(h).as_bool() {
+            return false;
+        }
+        // Without the invisible borders.
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        r.left < area.right && area.left < r.right && r.top < area.bottom && area.top < r.bottom
+    })
 }
 
 // ---- grouping ----

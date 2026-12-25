@@ -60,6 +60,9 @@ const NAME: T = T::new(14.5).medium().dim();
 pub struct Ringing;
 
 impl Compact for Ringing {
+    fn urgent(&self) -> bool {
+        true
+    }
     fn badges(&self) -> bool {
         false
     }

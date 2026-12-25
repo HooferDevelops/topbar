@@ -52,14 +52,14 @@ struct Hover {
     done: bool,
 }
 
-const PITCH: f32 = 33.4;
-const ICON: f32 = 23.5;
-const LOGO: f32 = 19.5;
+const PITCH: f32 = 30.0;
+const ICON: f32 = 19.0;
+const LOGO: f32 = 16.0;
 /// Pill edge to the centre of the first and last icon.
-const EDGE: f32 = 21.5;
+const EDGE: f32 = 20.5;
 /// Icons sit slightly above the middle to leave room for the dots.
-const ICON_Y: f32 = 16.3;
-const DOT_Y: f32 = 30.2;
+const ICON_Y: f32 = 16.0;
+const DOT_Y: f32 = 29.4;
 /// Half the island's width while it shows the clock.
 const ISLAND: f32 = 90.0;
 const HOP: f64 = 0.52;

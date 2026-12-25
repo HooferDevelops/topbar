@@ -499,7 +499,9 @@ impl Light {
                 self.count += 1;
             }
         }
-        let on = ui.spring("light", m.active as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
+        // Glass has its own light; the cover only adds a hint of colour.
+        let full = if s.cfg.style == crate::config::Style::Glass { 0.22 } else { 1.0 };
+        let on = ui.spring("light", if m.active { full } else { 0.0 }, Spring::SMOOTH).clamp(0.0, 1.0);
         let k = ui.spring_from(("light", self.count), if self.old.is_some() { 0.0 } else { 1.0 }, 1.0, Spring { response: 0.7, damping: 1.0 }).clamp(0.0, 1.0);
         if k >= 1.0 {
             self.old = None;

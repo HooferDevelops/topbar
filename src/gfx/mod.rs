@@ -1,4 +1,5 @@
 //! Direct2D/DirectWrite canvas. All coordinates are logical units; `scale` maps to pixels.
+pub mod backdrop;
 pub mod icons;
 pub mod image;
 pub mod shape;
@@ -86,6 +87,8 @@ pub struct Gfx {
     brush: ID2D1SolidColorBrush,
     round: ID2D1StrokeStyle1,
     pub shapes: shape::ShapePass,
+    /// What glass is laid over. Glass is only possible with one.
+    pub backdrop: Option<backdrop::Backdrop>,
     pub(crate) text: text::TextCache,
     images: HashMap<u64, Cached<ID2D1Bitmap1>>,
     gradients: std::cell::RefCell<HashMap<Vec<u32>, Cached<ID2D1GradientStopCollection>>>,
@@ -150,6 +153,7 @@ impl Gfx {
             let dw: IDWriteFactory2 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             Ok(Gfx {
                 shapes: shape::ShapePass::new(&d3d)?,
+                backdrop: None,
                 text: text::TextCache::new(&dw, font)?,
                 imm: imm.unwrap(),
                 d3d,

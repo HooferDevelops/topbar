@@ -77,16 +77,20 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 | `right` | `["apps", "\|", "wallpaper", "github", "clocks", "\|", "tray", "quick"]` | Pills right of the island, innermost first |
 | `font` | `""` | Font family; empty is Segoe UI |
 | `scale` | `1.0` | 0.5 to 3, on top of the display scale |
-| `opacity` | `0.94` | 0.2 to 1 |
+| `style` | `"glass"` | Or `"solid"` |
+| `tint` | `0.2` | How dark glass is, 0 to 1 |
+| `in_screenshots` | `false` | Glass bends the live screen, which only works if the bar is left out of screenshots and recordings. `true` keeps it in them and puts the wallpaper behind the glass |
+| `opacity` | `0.94` | Of the solid style, 0.2 to 1 |
 | `accent` | `"wallpaper"` | Or a colour, `"#b8402a"` |
 | `time_24h` | from Windows | |
 | `celsius` | from Windows | |
 | `week_start` | from Windows | 0 Sunday, 1 Monday |
 | `monitor` | `0` | 0 is the main display |
-| `reserve_space` | `true` | Keep windows below the bar |
+| `show` | `"auto"` | `"auto"` hides the bar while a window is in its place, `"always"` keeps it, `"hover"` hides it all the time. Touching the top edge of the screen in the middle brings a hidden bar back |
+| `reserve_space` | `true` | Keep windows below the bar; only with `show = "always"` |
 | `hide_taskbar` | `false` | |
 | `tray` | `true` | Show other programs' tray icons |
-| `hide_in_fullscreen` | `true` | |
+| `hide_in_fullscreen` | `true` | Only with `show = "always"` |
 | `autostart` | `false` | Start with Windows |
 | `win_key` | `false` | The Windows key opens the launcher |
 | `hotkey` | `"alt+space"` | Launcher shortcut |

@@ -138,6 +138,10 @@ pub trait Compact {
     fn badge(&mut self, _ui: &mut Ui, _r: Rect, _s: &State) -> bool {
         false
     }
+    /// Brings a hidden bar back.
+    fn urgent(&self) -> bool {
+        false
+    }
     /// Whether other activities may put their badge on this one.
     fn badges(&self) -> bool {
         true
@@ -312,6 +316,10 @@ impl Island {
             || self.popover.as_ref().is_some_and(|p| p.closing || !(p.on.settled() && p.w.settled() && p.h.settled() && p.x.settled()))
     }
 
+    /// Something is waiting to be seen or answered.
+    pub fn urgent(&self, s: &State) -> bool {
+        self.compact.iter().any(|c| c.urgent() && c.active(s))
+    }
     /// Resting width, for the bar.
     pub fn target_w(&self) -> f32 {
         self.target.0

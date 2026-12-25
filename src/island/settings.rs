@@ -1,7 +1,7 @@
 //! Settings, the bar's own menu, and the island while the bar is being edited.
 use super::{Compact, Panel, View};
 use crate::bar::edit::{self, SEP};
-use crate::config::{self, Config};
+use crate::config::{self, Config, Show, Style};
 use crate::gfx::{Layer, T, icons};
 use crate::platform::{self, hotkey, shell};
 use crate::state::State;
@@ -663,15 +663,22 @@ impl SettingsView {
                 config::update(|c| c.scale = v.clamp(0.7, 2.0));
             }
         });
+        self.card(ui, a, "show", |_, ui, r| {
+            const SHOW: [Show; 3] = [Show::Auto, Show::Always, Show::Hover];
+            let sel = SHOW.iter().position(|s| *s == c.show).unwrap_or(0);
+            choice(ui, r, "Show bar", 230.0, &["Auto", "Always", "On hover"], sel, |c, i| c.show = SHOW[i]);
+            if c.show == Show::Always {
+                switch(ui, r, "Reserve space", c.reserve_space, |c, on| c.reserve_space = on);
+                switch(ui, r, "Hide in fullscreen", c.hide_in_fullscreen, |c, on| c.hide_in_fullscreen = on);
+            }
+        });
         self.card(ui, a, "windows", |_, ui, r| {
-            switch(ui, r, "Start with Windows", c.autostart, |c, on| c.autostart = on);
-            switch(ui, r, "Hide taskbar", c.hide_taskbar, |c, on| c.hide_taskbar = on);
+            switch(ui, r, "Hide Windows taskbar", c.hide_taskbar, |c, on| c.hide_taskbar = on);
+            switch(ui, r, "Windows key opens launcher", c.win_key, |c, on| c.win_key = on);
             switch(ui, r, "Tray icons", c.tray, |c, on| c.tray = on);
-            switch(ui, r, "Reserve space", c.reserve_space, |c, on| c.reserve_space = on);
-            switch(ui, r, "Hide in fullscreen", c.hide_in_fullscreen, |c, on| c.hide_in_fullscreen = on);
+            switch(ui, r, "Start with Windows", c.autostart, |c, on| c.autostart = on);
         });
         self.card(ui, a, "keys", |v, ui, r| {
-            switch(ui, r, "Windows key", c.win_key, |c, on| c.win_key = on);
             let q = row(ui, r, "Launcher shortcut");
             v.recorder(ui, q, &c.hotkey, s.demo);
         });
@@ -770,13 +777,20 @@ impl SettingsView {
             r.cut_top(8.0);
         });
         self.card(ui, a, "surface", |v, ui, r| {
-            let mut q = row(ui, r, "Opacity");
+            let glass = c.style == Style::Glass;
+            choice(ui, r, "Style", 150.0, &["Glass", "Solid"], !glass as usize, |c, i| c.style = if i == 0 { Style::Glass } else { Style::Solid });
+            let (name, value, low) = if glass { ("Tint", c.tint, 0.0) } else { ("Opacity", c.opacity, 0.3) };
+            let mut q = row(ui, r, name);
             let n = q.cut_right(44.0);
-            ui.text(n, &format!("{:.0}%", c.opacity * 100.0), VALUE.tabular().right());
+            ui.text(n, &format!("{:.0}%", value * 100.0), VALUE.tabular().right());
             q.cut_right(6.0);
-            let mut o = (c.opacity - 0.3) / 0.7;
-            if ui.slider("opacity", q.right_center(230.0, 24.0), &mut o) {
-                config::update(|c| c.opacity = ((0.3 + 0.7 * o) * 100.0).round() / 100.0);
+            let mut o = (value - low) / (1.0 - low);
+            if ui.slider(name, q.right_center(230.0, 24.0), &mut o) {
+                let o = ((low + (1.0 - low) * o) * 100.0).round() / 100.0;
+                config::update(|c| if glass { c.tint = o } else { c.opacity = o });
+            }
+            if glass {
+                switch(ui, r, "Visible in screenshots", c.in_screenshots, |c, on| c.in_screenshots = on);
             }
             v.font(ui, r, &c.font);
         });

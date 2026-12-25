@@ -93,6 +93,9 @@ const ZONE: (f32, f32) = (290.0, 92.0);
 const NAME: T = T::new(15.0).semibold();
 
 impl Compact for DropCompact {
+    fn urgent(&self) -> bool {
+        true
+    }
     fn active(&self, s: &State) -> bool {
         s.stash.dragging(s.time).is_some() || s.stash.landed.is_some_and(|l| s.time < l.until)
     }
