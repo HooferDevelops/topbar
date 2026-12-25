@@ -11,7 +11,8 @@
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
-//!   timer SECS | ring | focus on|off | battery PCT | charging on|off | now HH:MM
+//!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
+//!   cpu 0..1 (next system sample)
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
 use crate::gfx::target::TextureTarget;
@@ -239,8 +240,13 @@ pub fn run(script: &str) -> Result<()> {
                 let session = focus::Session { started: now, ends: now + chrono::Duration::minutes(25), on_break: false, round: 1, paused_s: None };
                 sim.app.s.focus.session = on.then_some(session);
             }
+            "cpu" => system::demo_step(&mut sim.app.s.sys, n[0]),
+            "battery" if a == "off" => sim.app.s.sys.battery = None,
             "battery" => sim.app.s.sys.battery.get_or_insert_default().percent = n[0] as u8,
-            "charging" => sim.app.s.sys.battery.get_or_insert_default().charging = on,
+            "charging" => {
+                let b = sim.app.s.sys.battery.get_or_insert_default();
+                (b.charging, b.plugged) = (on, on);
+            }
             "now" => {
                 let (h, m) = a.split_once(':').context("now HH:MM")?;
                 sim.app.s.now = now.with_time(chrono::NaiveTime::from_hms_opt(h.parse()?, m.parse()?, 0).unwrap()).unwrap();

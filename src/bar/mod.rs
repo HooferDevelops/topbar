@@ -183,13 +183,15 @@ impl Bar {
         let row = rect(0.0, 0.0, s.screen.w, TOP + H + 20.0);
         let l = Layer { fade_x: (a > 0.5 || b > 0.5).then_some((row, a, b)), ..Default::default() };
         ui.layer(l, |ui| {
-            for sl in self.sides.iter_mut().flatten() {
+            for (left, sl) in self.sides.iter_mut().enumerate().flat_map(|(i, v)| v.iter_mut().map(move |sl| (i == 0, sl))) {
                 let on = sl.on.v.clamp(0.0, 1.0);
                 if on < 0.01 {
                     continue;
                 }
                 let r = sl.now;
-                let inner = r.center(sl.w.target, H);
+                // While the width changes, content keeps its place at the edge facing the island.
+                let d = (sl.w.v - sl.w.target) * if left { 0.5 } else { -0.5 };
+                let inner = r.center(sl.w.target, H).offset(d, 0.0);
                 let off = on < 0.5;
                 if off {
                     ui.set_disabled(true);
