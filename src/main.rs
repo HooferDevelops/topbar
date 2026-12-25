@@ -47,6 +47,25 @@ fn main() {
             }
             sim::run(&args[1..].join(" "))
         }
+        Some("--new-mod" | "--check-mod" | "--install-plugin" | "--update-plugin") => {
+            platform::attach_console();
+            let arg = args.get(1).map_or("", String::as_str);
+            let result = if matches!(args[0].as_str(), "--install-plugin" | "--update-plugin") {
+                services::mods::install_plugin(std::path::Path::new(arg), args[0] == "--update-plugin").map(|p| p.display().to_string())
+            } else if args[0] == "--new-mod" {
+                services::mods::create(arg).map(|p| p.display().to_string())
+            } else {
+                services::mods::load(std::path::Path::new(arg)).map(|(id, w)| format!("OK  {id}  {}", w.name))
+            };
+            match result {
+                Ok(message) => println!("{message}"),
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    std::process::exit(1);
+                }
+            }
+            Ok(())
+        }
         Some("--open") => platform::open_running(args.get(1).map_or("", |s| s)),
         Some("--quit") => platform::quit_running(),
         Some("--restore") => {

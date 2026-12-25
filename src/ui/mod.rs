@@ -65,15 +65,14 @@ const AMBIENT: f64 = 1.0 / 60.0;
 struct Roll {
     was: String,
     now: String,
+    moving: bool,
     frame: u64,
 }
 
 #[derive(Default)]
 struct Memory {
     hits: Vec<(u64, Rect)>,
-    hits_next: Vec<(u64, Rect)>,
     scrolls: Vec<(u64, Rect)>,
-    scrolls_next: Vec<(u64, Rect)>,
     hot: u64,
     hot_scroll: u64,
     active: u64,
@@ -155,10 +154,10 @@ impl Ui {
         self.ime = None;
         let m = &mut self.mem;
         let top = |v: &[(u64, Rect)], p: Option<(f32, f32)>| p.and_then(|(x, y)| v.iter().rev().find(|h| h.1.contains(x, y))).map_or(0, |h| h.0);
-        m.hits = std::mem::take(&mut m.hits_next);
-        m.scrolls = std::mem::take(&mut m.scrolls_next);
         m.hot = top(&m.hits, self.input.mouse);
         m.hot_scroll = top(&m.scrolls, self.input.mouse);
+        m.hits.clear();
+        m.scrolls.clear();
         m.focus_seen = false;
         if self.input.pressed[0] {
             m.active = m.hot;
@@ -278,7 +277,7 @@ impl Ui {
         }
         let r = self.clipped(r);
         if !r.is_empty() {
-            self.mem.hits_next.push((id, r));
+            self.mem.hits.push((id, r));
         }
         let m = &self.mem;
         let hot = m.hot == id;
@@ -318,7 +317,7 @@ impl Ui {
         }
     }
     pub fn hit_rects(&self) -> impl Iterator<Item = &Rect> {
-        self.mem.hits_next.iter().map(|h| &h.1)
+        self.mem.hits.iter().map(|h| &h.1)
     }
     pub fn has_text_focus(&self) -> bool {
         self.mem.focus != 0
@@ -356,7 +355,7 @@ impl Ui {
         let frame = self.frame;
         if self.enabled() && max > 0.0 {
             let c = self.clipped(r);
-            self.mem.scrolls_next.push((id, c));
+            self.mem.scrolls.push((id, c));
         }
         let wheel = if self.mem.hot_scroll == id { std::mem::take(&mut self.input.wheel) } else { 0.0 };
         let t = {

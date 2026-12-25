@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "Tasks",
+  "icon": "check",
+  "text": "{todos} left",
+  "side": "left",
+  "open": "todo"
+}

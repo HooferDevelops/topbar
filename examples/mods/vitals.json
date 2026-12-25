@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "Vitals",
+  "icon": "display",
+  "text": "{cpu}% CPU",
+  "meter": "cpu",
+  "side": "left",
+  "rows": [
+    { "label": "Processor", "value": "{cpu}%", "meter": "cpu", "open": "system" },
+    { "label": "Memory", "value": "{ram_gb} GB", "meter": "ram", "open": "system" },
+    { "label": "Apps", "value": "{apps}", "open": "launcher" },
+    { "label": "Uptime", "value": "{uptime}" }
+  ]
+}

@@ -135,7 +135,10 @@ impl Preview {
         if !w.minimized && !s.demo && self.live.show(w.hwnd, r, ui.clip_rect().unwrap_or(r), &s.screen, alpha) {
             return;
         }
-        let Some(img) = self.item.icon.clone() else { return ui.fill(r, 5.0, white(0.05)) };
+        let Some(img) = self.item.icon.clone() else {
+            ui.fill(r, 5.0, white(0.05));
+            return ui.symbol(r, icons::APP, 28.0, 0.62);
+        };
         let c = self.tint(&img);
         let k = if w.minimized { 0.45 } else { 1.0 };
         ui.fill_gradient(r, 5.0, (r.x, r.y), (r.right(), r.bottom()), &[(0.0, c.alpha(0.34 * k)), (1.0, c.alpha(0.12 * k))]);
@@ -216,8 +219,12 @@ impl Preview {
                 let over = ui.input.mouse.is_some_and(|(x, y)| c.contains(x, y)) && ui.enabled();
                 let t = ui.toggle_t(("over", w.hwnd), over || self.sel == Some(i));
                 ui.fill(c, 10.0, white(0.10 * t));
+                let at = c.left_center(34.0, 34.0).center(16.0, 16.0);
+                let alpha = if w.minimized { 0.5 } else { 1.0 };
                 if let Some(img) = &icon {
-                    ui.image_fit(img, c.left_center(34.0, 34.0).center(16.0, 16.0), if w.minimized { 0.5 } else { 1.0 });
+                    ui.image_fit(img, at, alpha);
+                } else {
+                    ui.symbol(at, icons::APP, 14.0, alpha);
                 }
                 let on_close = self.close_button(ui, c.right_center(34.0, 34.0).center(20.0, 20.0), w.hwnd, t);
                 ui.text(rect(c.x + 34.0, c.y, c.w - lerp(44.0, 66.0, t), c.h), self.title(w), TITLE.color(white(if w.minimized { 0.55 } else { 0.92 })));

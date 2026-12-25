@@ -45,6 +45,7 @@ enum Mode {
 #[derive(Default)]
 pub struct Launcher {
     q: String,
+    requested: std::collections::HashSet<String>,
     rows: Vec<Entry>,
     /// Query and number of apps `rows` were made from.
     made: Option<(String, usize)>,
@@ -434,14 +435,8 @@ impl Launcher {
         if let Some(img) = &s.user.avatar {
             ui.image(img, a, 14.0, 1.0);
         } else {
-            ui.circle(a.cx(), a.cy(), 14.0, ui.theme.strong);
-            let c = ui.theme.on_strong;
-            match name.chars().next() {
-                Some(l) => {
-                    ui.text(a, &l.to_uppercase().to_string(), T::new(13.0).bold().color(c).center());
-                }
-                None => ui.icon(a, icons::PERSON, 13.0, c),
-            }
+            ui.circle(a.cx(), a.cy(), 14.0, ui.theme.track);
+            ui.symbol(a, icons::PERSON, 15.0, 1.0);
         }
         q.cut_left(13.0);
         ui.text(Rect { w: 240.0, ..q }, name, TITLE);
@@ -466,7 +461,7 @@ impl Launcher {
             ui.fill(c, 17.0, bad.alpha((0.20 + 0.10 * h.hover_t) * k));
             let col = white(0.88 + 0.12 * h.hover_t).mix(bad.mix(white(1.0), 0.25), k);
             let mut inner = c;
-            symbol(ui, p, inner.cut_left(34.0f32.min(c.w)), 14.0 * (1.0 - 0.1 * h.press_t), col);
+            ui.icon(inner.cut_left(34.0f32.min(c.w)), p.glyph(), 15.0 * (1.0 - 0.1 * h.press_t), col);
             if t > 0.02 {
                 ui.layer(Layer { opacity: k, clip: Some((c, 17.0)), ..Default::default() }, |ui| {
                     ui.text(Rect { w: tw + 2.0, ..inner }, label, TITLE.color(col).clip());
@@ -549,6 +544,10 @@ impl Launcher {
         }
     }
     fn clicks(&mut self, ui: &mut Ui, s: &State, e: &Entry, q: Response, r: Rect) {
+        if e.kind == Kind::App && e.icon.is_none() && !s.demo && !self.requested.contains(&e.target) {
+            self.requested.insert(e.target.clone());
+            search::ICON.send(e.target.clone());
+        }
         if q.clicked {
             let admin = ui.input.ctrl && ui.input.shift;
             self.run(ui, s, e, admin);
@@ -662,17 +661,13 @@ impl Launcher {
         self.on_armed |= armed && q.hovered;
         let bad = ui.toggle_t(("armed", e.key()), armed);
         let press = 1.0 - 0.07 * q.press_t;
-        if e.kind == Kind::Calc {
-            ui.fill(tile.center(37.0 * press, 37.0 * press), 10.0, ORANGE.alpha(0.30));
-            for d in [-2.6, 2.6] {
-                ui.fill(rect(tile.cx() - 6.0, tile.cy() + d - 0.9, 12.0, 1.8), 0.9, ORANGE);
-            }
-        } else if e.icon.is_some() {
+        if e.icon.is_some() {
             let k = if e.kind == Kind::App { 34.0 } else { 30.0 } * press;
             icon(ui, e, tile.center(k, k), 1.0);
         } else {
             ui.fill(tile.center(37.0 * press, 37.0 * press), 10.0, white(0.13).mix(th.bad.alpha(0.24), bad));
-            ui.icon(tile, e.glyph, 16.0, white(0.85).mix(th.bad, bad));
+            let glyph = if e.glyph.is_empty() { icons::APP } else { e.glyph };
+            ui.icon(tile, glyph, 17.0 * press, th.text.mix(th.bad, bad));
         }
 
         let t = ui.toggle_t(("sel", e.key()), on);
@@ -715,28 +710,11 @@ impl Launcher {
     }
 }
 
-fn symbol(ui: &mut Ui, p: Power, r: Rect, size: f32, c: Color) {
-    let r = r.center(size, size);
-    match p {
-        Power::Lock => {
-            ui.svg("M4.6 6.8h6.8a2.1 2.1 0 0 1 2.1 2.1v4.2a2.1 2.1 0 0 1-2.1 2.1h-6.8a2.1 2.1 0 0 1-2.1-2.1v-4.2a2.1 2.1 0 0 1 2.1-2.1z", 16.0, r, c);
-            ui.svg_stroke("M4.9 7v-2.3a3.1 3.1 0 0 1 6.2 0v2.3", 16.0, r, 1.9, c);
-        }
-        Power::Sleep => ui.svg("M6.3 1.3a7.1 7.1 0 1 0 8.6 9.1a6 6 0 0 1-8.6-9.1z", 16.0, r, c),
-        Power::Restart => {
-            ui.svg_stroke("M13.7 8.4a5.8 5.8 0 1 1-2-4.8", 16.0, r, 1.9, c);
-            ui.svg("M15 0.9v5.4h-5.4z", 16.0, r, c);
-        }
-        Power::Shutdown => ui.svg_stroke("M8 1.4v6.2M4.3 3.6a5.9 5.9 0 1 0 7.4 0", 16.0, r, 1.9, c),
-        Power::SignOut => ui.icon(r, icons::SIGN_OUT, size + 2.0, c),
-    }
-}
-
-/// App or file icon; a plain tile until it is loaded.
+/// App or file icon, with a Fluent fallback while it loads.
 fn icon(ui: &mut Ui, e: &Entry, r: Rect, opacity: f32) {
     let t = ui.toggle_t(("icon", e.key()), e.icon.is_some());
     if t < 1.0 {
-        ui.fill(r.inset(2.0), r.w * 0.24, white(0.10 * (1.0 - t) * opacity));
+        ui.symbol(r, icons::APP, r.w * 0.8, (1.0 - t) * opacity);
     }
     if let Some(i) = &e.icon {
         ui.image_fit(i, r, opacity * t);
@@ -755,7 +733,17 @@ impl View for Launcher {
             s.search.listening = false;
             CMD.send(SearchCmd::Listen(false));
         }
-        CMD.send(SearchCmd::Query(String::new()));
+        s.search.results.clear();
+        s.search.query.clear();
+        if !s.demo && s.search.apps.iter().filter(|a| a.icon.is_some()).count() > 48 {
+            let keep = home(s).0;
+            for app in &mut s.search.apps {
+                if !keep.iter().any(|a| a.target == app.target) {
+                    app.icon = None;
+                }
+            }
+        }
+        CMD.send(SearchCmd::Closed);
     }
 
     fn size(&mut self, _ui: &mut Ui, s: &State) -> (f32, f32) {

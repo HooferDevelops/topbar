@@ -1,6 +1,7 @@
 //! Shell lookups: application identity, names, shortcuts, icons and launching.
 use crate::gfx::Image;
 use crate::platform::wide;
+use crate::services::system::{self, Task};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
@@ -10,7 +11,6 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::SystemServices::SFGAO_VALIDATE;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Controls::IImageList;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -62,6 +62,7 @@ pub struct Ident {
     /// The app chose its id itself, so it must not be mixed with others sharing the exe.
     pub explicit: bool,
     pub exe: String,
+    pub task: Option<Task>,
     /// Runs in a store-app frame: always one instance, never elevated.
     pub framed: bool,
 }
@@ -88,13 +89,15 @@ impl Resolver {
     }
 
     pub fn ident(&self, h: HWND) -> Ident {
-        let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        let framed = class_name(h) == "ApplicationFrameWindow";
-        if framed && let Some(p) = framed_process(h, pid) {
-            pid = p;
+        let owner = super::scan::owner_pid(h);
+        let class = class_name(h);
+        let framed = class == "ApplicationFrameWindow";
+        let pid = if framed { framed_process(h, owner).unwrap_or(owner) } else { owner };
+        let (mut exe, package, mut task) = process(pid);
+        // Never target a stand-in for a hung window or a frame still waiting for its app.
+        if class == "Ghost" || framed && pid == owner {
+            task = None;
         }
-        let (mut exe, package) = process(pid);
         if framed && exe.to_lowercase().ends_with("applicationframehost.exe") {
             exe.clear();
         }
@@ -102,9 +105,9 @@ impl Resolver {
         let explicit = prop.is_some() || package.is_some();
         // A frame asks before its content exists, so only trust what the frame itself says then.
         if !framed && let Some((aumid, e)) = self.window(h) {
-            return Ident { aumid, explicit: e || explicit, exe, framed };
+            return Ident { aumid, explicit: e || explicit, exe, framed, task };
         }
-        Ident { aumid: prop.or(package).unwrap_or_default(), explicit, exe, framed }
+        Ident { aumid: prop.or(package).unwrap_or_default(), explicit, exe, framed, task }
     }
 }
 
@@ -130,8 +133,8 @@ fn framed_process(frame: HWND, host: u32) -> Option<u32> {
     }
 }
 
-/// Exe path and package AppUserModelID of a process.
-fn process(pid: u32) -> (String, Option<String>) {
+/// Exe path, package AppUserModelID and process instance.
+fn process(pid: u32) -> (String, Option<String>, Option<Task>) {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return Default::default() };
         let mut b = [0u16; 1024];
@@ -140,8 +143,9 @@ fn process(pid: u32) -> (String, Option<String>) {
         let mut n = b.len() as u32;
         let ok = GetApplicationUserModelId(p, &mut n, Some(PWSTR(b.as_mut_ptr()))) == ERROR_SUCCESS;
         let id = (ok && n > 1).then(|| String::from_utf16_lossy(&b[..n as usize - 1]));
+        let task = system::process_created(p).and_then(|t| Task::new(pid, t, Path::new(&exe).file_name()?.to_str()?));
         let _ = CloseHandle(p);
-        (exe, id)
+        (exe, id, task)
     }
 }
 /// When the window's process started, for ordering.
@@ -150,10 +154,9 @@ pub fn started(h: HWND) -> u64 {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return u64::MAX };
-        let (mut c, mut e, mut k, mut u) = Default::default();
-        let ok = GetProcessTimes(p, &mut c, &mut e, &mut k, &mut u).is_ok();
+        let started = system::process_created(p);
         let _ = CloseHandle(p);
-        if ok { (c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64 } else { u64::MAX }
+        started.unwrap_or(u64::MAX)
     }
 }
 
@@ -381,19 +384,6 @@ pub fn icon(src: &Source, window: Option<isize>) -> Option<Image> {
     }
 }
 
-/// Large system icon for a generic program, used when an app has none.
-pub fn generic_icon() -> Option<Image> {
-    unsafe {
-        let mut i = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-        SHGetStockIconInfo(SIID_APPLICATION, SHGSI_SYSICONINDEX, &mut i).ok()?;
-        let list: IImageList = SHGetImageList(SHIL_EXTRALARGE as i32).ok()?;
-        let h = list.GetIcon(i.iSysImageIndex, 1).ok()?;
-        let img = hicon(h);
-        let _ = DestroyIcon(h);
-        img
-    }
-}
-
 /// A store app's logo without the coloured tile the shell puts behind it. The manifest names
 /// "Logo.png"; the files are called "Logo.targetsize-48_altform-unplated.png" and so on.
 fn store_icon(logo: &Path) -> Option<Image> {
@@ -597,6 +587,30 @@ fn crop(w: u32, h: u32, px: Vec<u8>) -> Option<Image> {
 mod tests {
     use super::*;
 
+    /// Exercise the app command with two disposable processes running the same executable.
+    #[test]
+    #[ignore]
+    fn end_task_only_ends_selected_child() -> anyhow::Result<()> {
+        use crate::services::apps::{AppItem, Win, act};
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use std::process::{Command, Stdio};
+
+        let spawn = || Command::new("cmd.exe").args(["/d", "/q"]).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
+        let mut child = spawn()?;
+        let mut other = spawn()?;
+        let task = process(child.id()).2;
+        let app = AppItem { windows: vec![Win { task, ..Default::default() }], ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(app.end_task().expect("missing End task"))?;
+        drop(tx);
+        act::run(rx);
+        assert_eq!(unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 2000) }, WAIT_OBJECT_0);
+        assert_eq!(child.wait()?.code(), Some(1));
+        assert!(other.try_wait()?.is_none());
+        other.wait()?;
+        Ok(())
+    }
+
     #[test]
     fn manifest_describes_store_apps() {
         let m = r#"<Applications><Application Id="App" Executable="a.exe" EntryPoint="Windows.FullTrustApplication"><uap:VisualElements Square44x44Logo="Assets\Small.png"/></Application>
@@ -700,7 +714,6 @@ mod tests {
             let i = icon(&Source::File(p.into()), None);
             println!("{p}: {} {:?}", file_title(Path::new(p)), i.map(|i| (i.w, i.h)));
         }
-        println!("generic {:?}", generic_icon().map(|i| (i.w, i.h)));
         println!("resolver {}", Resolver::new().0.is_some());
     }
 }

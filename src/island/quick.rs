@@ -742,7 +742,7 @@ fn mixer(ui: &mut Ui, r: Rect, s: &mut State) {
             let i = q.cut_left(18.0);
             match &a.icon {
                 Some(img) => ui.image_fit(img, i.center(18.0, 18.0), live),
-                None => ui.icon(i, if a.pid == 0 { icons::BELL } else { icons::APPS }, 15.0, white(0.8 * live)),
+                None => ui.symbol(i, if a.pid == 0 { icons::BELL } else { icons::APP }, 15.0, 0.8 * live),
             }
             q.cut_left(10.0);
             ui.text(q.cut_left(104.0), &a.name, T::new(13.0).medium().color(white(0.35 + 0.55 * live)));

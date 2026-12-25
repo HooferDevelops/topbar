@@ -1,7 +1,6 @@
 //! Index of installed apps, kept current.
 use super::{Entry, Kind, icon, usage};
 use crate::bus;
-use crate::gfx::Image;
 use crate::platform::wide;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -138,49 +137,55 @@ fn watch_start_menu() -> Vec<HANDLE> {
         .collect()
 }
 
-fn refresh(icons: &mut HashMap<String, Image>, last: &mut Vec<(String, String)>) {
+pub static ICON: bus::Chan<String> = bus::Chan::new();
+
+fn refresh(last: &mut Vec<(String, String)>) {
     let mut apps = enumerate();
     if apps.is_empty() {
         return;
     }
     let now: Vec<_> = apps.iter().map(|a| (a.target.clone(), a.title.clone())).collect();
-    let known = now == *last;
-    if known && now.iter().all(|a| icons.contains_key(&a.0)) {
+    if now == *last {
         return;
     }
-    icons.retain(|k, _| now.iter().any(|a| a.0 == *k));
-    let mut missing: Vec<String> = now.iter().map(|a| a.0.clone()).filter(|t| !icons.contains_key(t)).collect();
-    if !known {
+    let first = last.is_empty();
+    *last = now;
+    bus::post(move |s| {
+        let mut icons: HashMap<_, _> = s.search.apps.drain(..).filter_map(|a| Some((a.target, a.icon?))).collect();
         for a in &mut apps {
-            a.icon = icons.get(&a.target).cloned();
+            a.icon = icons.remove(&a.target);
         }
-        *last = now;
-        bus::post(move |s| s.search.apps = apps);
-    }
-    // The ones most likely to be seen first.
-    let used = usage::snapshot();
-    let pinned = crate::config::get().launcher.pinned.clone();
-    missing.sort_by_cached_key(|t| (!pinned.contains(t), !used.contains_key(t)));
-    for chunk in missing.chunks(12) {
-        let got: Vec<(String, Image)> = chunk.iter().filter_map(|t| Some((t.clone(), icon::app(t)?))).collect();
-        icons.extend(got.iter().cloned());
-        bus::post(move |s| {
-            for (t, i) in got {
-                if let Some(a) = s.search.apps.iter_mut().find(|a| a.target == t) {
-                    a.icon = Some(i);
-                }
-            }
-        });
+        s.search.apps = apps;
+    });
+    if first {
+        // Warm the home grid. The rest are requested as they scroll into view.
+        let used = usage::snapshot();
+        let pinned = crate::config::get().launcher.pinned.clone();
+        for (id, _) in last.iter().filter(|(id, _)| pinned.contains(id) || used.contains_key(id)).take(12) {
+            ICON.send(id.clone());
+        }
     }
 }
 
 pub fn start() {
+    let requests = ICON.open();
+    crate::services::spawn("launcher-icons", move || {
+        for id in requests {
+            if let Some(image) = icon::app(&id) {
+                bus::post(move |s| {
+                    if let Some(a) = s.search.apps.iter_mut().find(|a| a.target == id) {
+                        a.icon = Some(image);
+                    }
+                });
+            }
+        }
+    });
     let _ = std::thread::Builder::new().name("app-index".into()).spawn(|| {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let (mut icons, mut last) = (HashMap::new(), vec![]);
-        refresh(&mut icons, &mut last);
+        let mut last = vec![];
+        refresh(&mut last);
         watch_folder();
         let _packages = watch_packages();
         let dirs = watch_start_menu();
@@ -212,7 +217,7 @@ pub fn start() {
             }
             if due.is_some_and(|d| Instant::now() >= d) {
                 due = None;
-                refresh(&mut icons, &mut last);
+                refresh(&mut last);
             }
         }
     });

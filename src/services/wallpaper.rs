@@ -41,14 +41,19 @@ pub struct Item {
     pub broken: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picker {
+    File,
+    Folder,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum WallpaperCmd {
     /// Load picker thumbnails.
     List,
     Set(PathBuf),
     Folder(PathBuf),
-    /// Asks for a folder with the system dialog, then reopens the picker.
-    Browse,
+    Browse(Picker),
     /// The picker shows items a..b of this `list`.
     Visible(u32, usize, usize),
     /// The picker closed.
@@ -110,7 +115,7 @@ fn run() {
                     visible(l, a, b);
                 }
                 WallpaperCmd::Release => release = Some(Instant::now() + Duration::from_secs(4)),
-                WallpaperCmd::Browse => browse(),
+                WallpaperCmd::Browse(picker) => browse(picker),
                 WallpaperCmd::Folder(p) => {
                     config::update(|c| c.wallpaper.folder = p.to_string_lossy().into_owned());
                     list();
@@ -319,9 +324,10 @@ pub fn folder() -> PathBuf {
     unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.map(take).unwrap_or_default().into()
 }
 
+const PICTURE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jfif", "png", "bmp", "webp", "gif", "tif", "tiff", "heic", "avif", "jxl", "jxr"];
+
 fn is_picture(p: &Path) -> bool {
-    let e = p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    ["jpg", "jpeg", "jfif", "png", "bmp", "webp", "gif", "tif", "tiff", "heic", "avif", "jxl", "jxr"].contains(&e.as_str())
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| PICTURE_EXTENSIONS.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
 }
 
 /// A picture as the folder listing describes it, so that nothing has to be opened to find its
@@ -452,25 +458,31 @@ fn worker() {
     }
 }
 
-fn browse() {
+fn browse(picker: Picker) {
     static OPEN: AtomicBool = AtomicBool::new(false);
     if OPEN.swap(true, Ordering::AcqRel) {
         return;
     }
     // Shell dialogs need a single-threaded apartment and pump messages themselves.
-    let t = std::thread::Builder::new().name("folder-dialog".into()).spawn(|| {
+    let t = std::thread::Builder::new().name("wallpaper-dialog".into()).spawn(move || {
         let picked = unsafe {
-            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let r = ask_folder();
-            if com.is_ok() {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok() {
+                let r = ask(picker);
                 CoUninitialize();
+                r
+            } else {
+                None
             }
-            r
         };
         OPEN.store(false, Ordering::Release);
-        if let Some(p) = picked {
-            CMD.send(WallpaperCmd::Folder(p));
-            crate::bus::post(|s| s.request = Some(crate::state::Request::Open(crate::island::Panel::Wallpaper)));
+        if let Some(path) = picked {
+            match picker {
+                Picker::File => CMD.send(WallpaperCmd::Set(path)),
+                Picker::Folder => {
+                    CMD.send(WallpaperCmd::Folder(path));
+                    crate::bus::post(|s| s.request = Some(crate::state::Request::Open(crate::island::Panel::Wallpaper)));
+                }
+            }
         }
     });
     if t.is_err() {
@@ -478,17 +490,37 @@ fn browse() {
     }
 }
 
-fn ask_folder() -> Option<PathBuf> {
+fn dialog(picker: Picker) -> windows::core::Result<IFileOpenDialog> {
     unsafe {
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR).ok()?;
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let options = d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+        match picker {
+            Picker::Folder => d.SetOptions(options | FOS_PICKFOLDERS)?,
+            Picker::File => {
+                d.SetOptions(options | FOS_FILEMUSTEXIST)?;
+                let spec = HSTRING::from(format!("*.{}", PICTURE_EXTENSIONS.join(";*.")));
+                d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: PCWSTR(spec.as_ptr()) }])?;
+                d.SetTitle(w!("Choose wallpaper"))?;
+                d.SetOkButtonLabel(w!("Set wallpaper"))?;
+            }
+        }
+        Ok(d)
+    }
+}
+
+fn ask(picker: Picker) -> Option<PathBuf> {
+    unsafe {
+        let d = dialog(picker).ok()?;
         if let Ok(at) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder().as_path()), None) {
             let _ = d.SetFolder(&at);
         }
         // Fails when cancelled.
         d.Show(None).ok()?;
-        let p = take(d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?);
-        (!p.is_empty()).then(|| p.into())
+        let path = PathBuf::from(take(d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?));
+        if path.as_os_str().is_empty() || (picker == Picker::File && !is_picture(&path)) {
+            return None;
+        }
+        Some(path)
     }
 }
 
@@ -758,6 +790,23 @@ mod tests {
         assert!(is_picture(Path::new("a/B.JPG")) && is_picture(Path::new("x.webp")));
         assert!(!is_picture(Path::new("desktop.ini")) && !is_picture(Path::new("jpg")));
         assert!(same_file(Path::new(r"C:\A\b.JPG"), Path::new(r"c:\a\B.jpg")));
+    }
+
+    #[test]
+    fn picker_modes() -> windows::core::Result<()> {
+        let (file, folder) = unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let options = |picker| dialog(picker).and_then(|d| d.GetOptions());
+            let modes = (options(Picker::File), options(Picker::Folder));
+            CoUninitialize();
+            modes
+        };
+        let file = file?;
+        assert!(file.contains(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST));
+        assert!(!file.contains(FOS_PICKFOLDERS));
+        assert!(!file.contains(FOS_ALLOWMULTISELECT));
+        assert!(folder?.contains(FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS));
+        Ok(())
     }
 
     fn com() {

@@ -73,7 +73,7 @@ fn picture(ui: &mut Ui, r: Rect, radius: f32, i: &StashItem) {
     if side <= 40.0 {
         ui.fill(r, radius, white(0.10));
     }
-    let c = if i.kind == StashKind::Link { ui.theme.accent } else { white(0.75) };
+    let c = ui.theme.text;
     ui.icon(r, glyph(i.kind), side * if side > 40.0 { 0.40 } else { 0.5 }, c.fade(k));
 }
 

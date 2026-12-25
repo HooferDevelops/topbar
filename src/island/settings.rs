@@ -1,9 +1,11 @@
 //! Settings, the bar's own menu, and the island while the bar is being edited.
+mod widgets;
 use super::{Compact, Panel, View};
 use crate::bar::edit::{self, SEP};
 use crate::config::{self, Config, Show, Style};
 use crate::gfx::{Layer, T, icons};
 use crate::platform::{self, hotkey, shell};
+use crate::services::update::{self, Status};
 use crate::state::State;
 use crate::ui::*;
 use std::cell::Cell;
@@ -18,6 +20,7 @@ enum Page {
     General,
     Look,
     Bar,
+    Mods,
     Accounts,
     Clocks,
     Notifications,
@@ -26,10 +29,11 @@ enum Page {
     About,
 }
 
-const PAGES: [(Page, &str, &str); 9] = [
+const PAGES: [(Page, &str, &str); 10] = [
     (Page::General, "General", icons::SETTINGS),
     (Page::Look, "Look", "\u{E790}"),
     (Page::Bar, "Bar", "\u{E90E}"),
+    (Page::Mods, "Mods", icons::APPS),
     (Page::Accounts, "Accounts", icons::PERSON),
     (Page::Clocks, "Clocks", icons::GLOBE),
     (Page::Notifications, "Notifications", icons::BELL),
@@ -78,6 +82,7 @@ const HUE0: f32 = 0.35;
 #[derive(Default)]
 pub struct SettingsView {
     page: Page,
+    mods: widgets::Browser,
     /// Page on its way out, and when it was left.
     prev: Option<(Page, f64)>,
     heights: HashMap<Page, f32>,
@@ -115,24 +120,27 @@ struct Chip {
     at: (usize, usize),
 }
 
-fn glyph(id: &str) -> &'static str {
+fn glyph(id: &str, s: &State) -> &'static str {
     match id {
-        "ram" => "\u{EEA0}",
-        "cpu" => icons::CHIP,
-        "ai" => "\u{E99A}",
-        "status" => "\u{E753}",
+        "ram" => icons::RAM,
+        "cpu" => icons::CPU,
+        "ai" => icons::ROBOT,
+        "status" => icons::CLOUD,
         "apps" => icons::APPS,
         "wallpaper" => icons::PICTURE,
         "github" => "\u{E943}",
         "clocks" => icons::GLOBE,
         "tray" => icons::CHEVRON_DOWN,
         "quick" => "\u{E9E9}",
-        _ => "",
+        _ => s.mods.get(id).map_or("", |w| if w.icon.is_empty() { icons::APP } else { crate::services::mods::glyph(&w.icon) }),
     }
 }
-fn name(id: &str) -> &'static str {
+fn name<'a>(id: &str, s: &'a State) -> &'a str {
     if id == SPARE {
         return "Gap";
+    }
+    if let Some(w) = s.mods.get(id) {
+        return &w.name;
     }
     crate::bar::IDS.iter().find(|i| i.0 == id).map_or("", |i| i.1)
 }
@@ -497,9 +505,10 @@ impl SettingsView {
 
 impl View for SettingsView {
     fn size(&mut self, _ui: &mut Ui, _s: &State) -> (f32, f32) {
-        (560.0, (self.heights.get(&self.page).copied().unwrap_or(568.0) + 72.0).clamp(436.0, 640.0))
+        (560.0, (self.heights.get(&self.page).copied().unwrap_or(568.0) + 72.0).clamp(76.0 + PAGES.len() as f32 * 40.0, 640.0))
     }
     fn open(&mut self, _ui: &mut Ui, s: &mut State) {
+        super::ai::check_connection();
         self.monitors = if s.demo {
             2
         } else {
@@ -518,6 +527,10 @@ impl View for SettingsView {
         self.record(false, s.demo);
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
+        if std::mem::take(&mut s.return_to_mods) {
+            self.page = Page::Mods;
+            self.mods = Default::default();
+        }
         let bottom = r.bottom() - 10.0;
         let mut r = r.inset(super::PAD);
         let at = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0);
@@ -590,7 +603,7 @@ impl Compact for EditCompact {
         s.edit_bar
     }
     fn width(&mut self, _ui: &mut Ui, s: &State) -> f32 {
-        if edit::hidden(&s.cfg).is_empty() { 80.0 } else { 112.0 }
+        if edit::hidden(&s.cfg, &s.mods).is_empty() { 80.0 } else { 112.0 }
     }
     fn height(&self) -> f32 {
         crate::bar::H
@@ -602,11 +615,17 @@ impl Compact for EditCompact {
         if ui.button("done", q.cut_right(72.0), "Done", true) {
             s.edit_bar = false;
         }
-        let hidden = edit::hidden(&s.cfg);
+        let hidden = edit::hidden(&s.cfg, &s.mods);
         if !hidden.is_empty() {
             let b = q.left_center(26.0, 26.0);
             if ui.icon_button("add", b, icons::ADD, 12.0, white(0.8)).clicked {
-                let items = hidden.into_iter().map(|id| Item::new(glyph(id), name(id), move |_, _| edit::add(id))).collect();
+                let items = hidden
+                    .into_iter()
+                    .map(|id| {
+                        let key = id.to_owned();
+                        Item::new(glyph(id, s), name(id, s), move |_, _| edit::add(&key))
+                    })
+                    .collect();
                 ui.cmd(Cmd::Popover(r, Menu::new(items)));
             }
         }
@@ -632,6 +651,7 @@ impl SettingsView {
             Page::General => self.general(ui, a, s),
             Page::Look => self.look(ui, a, s),
             Page::Bar => self.bar(ui, a, s),
+            Page::Mods => self.mods.ui(ui, a, s),
             Page::Accounts => self.accounts(ui, a, s),
             Page::Clocks => self.clocks(ui, a),
             Page::Notifications => self.notifications(ui, a, s),
@@ -932,7 +952,7 @@ impl SettingsView {
 
     fn bar(&mut self, ui: &mut Ui, a: &mut Rect, s: &mut State) {
         const LINE: f32 = 36.0;
-        let width = |ui: &mut Ui, id: &str| if id == SEP { 16.0 } else { 12.0 + 14.0 + 7.0 + ui.text_w(name(id), CHIP) + 12.0 };
+        let width = |ui: &mut Ui, id: &str| if id == SEP { 16.0 } else { 12.0 + 14.0 + 7.0 + ui.text_w(name(id, s), CHIP) + 12.0 };
         // Left to right, wrapping.
         let flow = |ui: &mut Ui, ids: &[String], w: f32| {
             let (mut x, mut y) = (0.0, 0.0);
@@ -979,8 +999,8 @@ impl SettingsView {
             ui.repaint();
         }
         let c = config::get();
-        let known = |v: &[String]| v.iter().filter(|i| *i == SEP || !name(i).is_empty()).cloned().collect::<Vec<_>>();
-        let mut rows = [known(&c.left), known(&c.right), edit::hidden(&c).into_iter().map(String::from).collect()];
+        let known = |v: &[String]| v.iter().filter(|i| *i == SEP || !name(i, s).is_empty()).cloned().collect::<Vec<_>>();
+        let mut rows = [known(&c.left), known(&c.right), edit::hidden(&c, &s.mods).into_iter().map(String::from).collect()];
         rows[2].push(SPARE.into());
         if let Some(d) = &mut self.chip
             && d.at.0 == 2
@@ -1028,7 +1048,7 @@ impl SettingsView {
                 continue;
             }
             let g = ui.interact(("chip", &key), r);
-            chip(ui, r, &id, g.hover_t, 0.0, k == 2);
+            chip(ui, r, &id, g.hover_t, 0.0, k == 2, s);
             if g.held && self.chip.is_none() && g.drag.0.hypot(g.drag.1) > 3.0 {
                 let mut base = [c.left.clone(), c.right.clone()];
                 if k < 2 {
@@ -1055,14 +1075,14 @@ impl SettingsView {
         a.cut_top(10.0);
         let lift = ui.toggle_t("chip-lift", top.is_some());
         if let Some((id, r)) = top {
-            chip(ui, r, &id, 1.0, lift, false);
+            chip(ui, r, &id, 1.0, lift, false, s);
         }
     }
 
     fn accounts(&mut self, ui: &mut Ui, a: &mut Rect, s: &State) {
         let c = config::get();
         self.card(ui, a, "weather", |v, ui, r| {
-            caption(ui, r, "\u{E753}", "Weather");
+            caption(ui, r, icons::CLOUD, "Weather");
             let q = row(ui, r, "City").right_center(230.0, 30.0);
             v.field(ui, Field::City, q, &c.weather.city, if s.weather.place.is_empty() { "Automatic" } else { &s.weather.place });
         });
@@ -1086,9 +1106,21 @@ impl SettingsView {
             v.field(ui, Field::Calendar, q.center(q.w, 30.0), "", "Add iCal link");
         });
         self.card(ui, a, "ai", |v, ui, r| {
-            caption(ui, r, "\u{E99A}", "AI usage");
+            caption(ui, r, icons::ROBOT, "AI usage");
             switch(ui, r, "Claude", c.ai.claude, |c, on| c.ai.claude = on);
             switch(ui, r, "Codex", c.ai.codex, |c, on| c.ai.codex = on);
+            if c.ai.claude {
+                let mut q = row(ui, r, "Claude Desktop sync");
+                let mut enabled = c.ai.claude_desktop;
+                if ui.toggle("desktop_sync", q.cut_right(50.0), &mut enabled) {
+                    config::update(|c| c.ai.claude_desktop = enabled);
+                }
+                if enabled {
+                    super::ai::desktop_status(ui, q, s);
+                }
+            }
+            let q = row(ui, r, "Claude Code status line");
+            super::ai::connection_button(ui, q, s.ai.connection, true);
             let q = row(ui, r, "Claude budget").right_center(110.0, 30.0);
             v.field(ui, Field::Budget, q, &show_tokens(c.ai.claude_budget), "Automatic");
         });
@@ -1238,11 +1270,38 @@ impl SettingsView {
         ui.text(a.cut_top(24.0), "Topbar", T::new(17.0).semibold().center());
         ui.text(a.cut_top(20.0), env!("CARGO_PKG_VERSION"), VALUE.center());
         a.cut_top(20.0);
+        let ready = matches!(s.update, Status::Ready(_));
+        if s.update != Status::Unavailable {
+            self.card(ui, a, "updates", |_, ui, r| {
+                let on = s.cfg.auto_update;
+                switch(ui, r, "Automatic updates", on, |c, on| c.auto_update = on);
+                let mut q = r.cut_top(ROW);
+                let check = q.cut_right(96.0).center(96.0, 30.0);
+                let status = match &s.update {
+                    Status::Ready(version) => format!("{version} ready"),
+                    _ if !on => "Off".into(),
+                    Status::Checking => "Checking…".into(),
+                    Status::Current => "Up to date".into(),
+                    Status::Failed => "Update failed".into(),
+                    _ => "Updates".into(),
+                };
+                ui.rolling_text("update-status", q, &status, VALUE);
+                let available = on && !ready && s.update != Status::Checking;
+                let opacity = ui.toggle_t("can-check", available);
+                if opacity > 0.0 {
+                    ui.layer(Layer { opacity, ..Default::default() }, |ui| {
+                        if ui.button("check", check, "Check now", false) && available {
+                            update::CMD.send(update::Command::Check);
+                        }
+                    });
+                }
+            });
+        }
         let b = a.cut_top(36.0).cols(3, 10.0);
         if ui.button("folder", b[0], "Data folder", false) && !s.demo {
             shell::open(&config::dir().display().to_string());
         }
-        if ui.button("restart", b[1], "Restart", false) {
+        if ui.button("restart", b[1], "Restart", ready) {
             ui.cmd(Cmd::Restart);
         }
         if ui.button("quit", b[2], "Quit", false) {
@@ -1269,7 +1328,7 @@ fn list_row(ui: &mut Ui, id: impl std::hash::Hash, r: Rect, glyph: &str, text: &
     x.clicked
 }
 
-fn chip(ui: &mut Ui, r: Rect, id: &str, hover: f32, lift: f32, dim: bool) {
+fn chip(ui: &mut Ui, r: Rect, id: &str, hover: f32, lift: f32, dim: bool, s: &State) {
     let k = 1.0 + 0.05 * lift;
     if lift > 0.0 {
         ui.layer(Layer { blur: 7.0, opacity: 0.6 * lift, offset: (0.0, 3.0), ..Default::default() }, |ui| ui.fill(r, 10.0, black(0.8)));
@@ -1289,9 +1348,9 @@ fn chip(ui: &mut Ui, r: Rect, id: &str, hover: f32, lift: f32, dim: bool) {
         if id == SPARE {
             ui.fill(g.center(2.0, 14.0), 1.0, c.fade(0.6));
         }
-        ui.icon(g, glyph(id), 13.0, c.fade(0.85));
+        ui.icon(g, glyph(id, s), 13.0, c.fade(0.85));
         q.cut_left(7.0);
-        ui.text(Rect { w: q.w + 4.0, ..q }, name(id), CHIP.color(c));
+        ui.text(Rect { w: q.w + 4.0, ..q }, name(id, s), CHIP.color(c));
     });
 }
 

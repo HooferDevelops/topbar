@@ -8,11 +8,13 @@ name = "icon"
 path = "assets/icon.rs"
 
 [dependencies]
+topbar-sdk = { path = "plugin-sdk" }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 regex = "1"
+ring = "0.17.14"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,7 +45,8 @@ features = [
   "Win32_Media", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia",
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi",
   "Win32_Networking_WinSock",
-  "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography",
+  "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_WinTrust",
+  "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
   "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps",
   "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console",
   "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp",

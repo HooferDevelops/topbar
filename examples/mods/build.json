@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "Build",
+  "icon": "terminal",
+  "text": "{data.stage}",
+  "meter": "data.progress",
+  "side": "left",
+  "rows": [
+    { "label": "Project", "value": "{data.project}" },
+    { "label": "Progress", "value": "{data.progress}%", "meter": "data.progress" },
+    { "label": "Tests", "value": "{data.passed} passed" }
+  ]
+}

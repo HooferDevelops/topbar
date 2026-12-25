@@ -46,6 +46,7 @@ pub enum Panel {
     Media,
     Clocks,
     Tray,
+    Widget(u64),
 }
 
 impl Panel {
@@ -70,7 +71,7 @@ impl Panel {
         Panel::Clocks,
         Panel::Tray,
     ];
-    fn make(self) -> Box<dyn View> {
+    fn make(self, s: &State) -> Box<dyn View> {
         match self {
             Panel::Dashboard => Box::new(dashboard::Dashboard::default()),
             Panel::Launcher => Box::new(launcher::Launcher::default()),
@@ -91,6 +92,7 @@ impl Panel {
             Panel::Media => Box::new(media::MediaView::default()),
             Panel::Clocks => Box::new(clock::ClocksView::default()),
             Panel::Tray => Box::new(tray::TrayView::default()),
+            Panel::Widget(key) => Box::new(crate::bar::widget::Details::new(key, s)),
         }
     }
 }
@@ -266,7 +268,7 @@ impl Island {
         }
         self.open = Some(p);
         ui.clear_focus();
-        let v = self.panels.entry(p).or_insert_with(|| p.make());
+        let v = self.panels.entry(p).or_insert_with(|| p.make(s));
         ui.scope(("panel", p), |ui| v.open(ui, s));
         ui.repaint();
     }
@@ -358,9 +360,9 @@ impl Island {
                 (w.ceil(), c.height(), c.height() * 0.5)
             }
             Face::Panel(p) => {
-                let v = self.panels.entry(p).or_insert_with(|| p.make());
+                let v = self.panels.entry(p).or_insert_with(|| p.make(s));
                 let (w, h) = ui.scope(("panel", p), |ui| v.size(ui, s));
-                (w.ceil(), h.ceil().min(max_h), 28.0)
+                (w.ceil(), h.ceil().min(max_h), PANEL_RADIUS.min(h * 0.5))
             }
         };
         let first = self.target.0 == 0.0;
@@ -588,6 +590,8 @@ pub fn header(ui: &mut Ui, r: &mut Rect, title: &str) -> Rect {
     h.cut_left(w + 12.0);
     h
 }
+
+pub const PANEL_RADIUS: f32 = 28.0;
 
 /// Padding inside panels.
 pub const PAD: f32 = 20.0;

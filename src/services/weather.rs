@@ -59,21 +59,6 @@ pub struct Day {
     pub rain: f32,
 }
 
-/// Colour emoji for a WMO code.
-pub fn emoji(code: u8, is_day: bool) -> &'static str {
-    match code {
-        0 | 1 if is_day => "☀️",
-        0 | 1 => "🌙",
-        2 if is_day => "⛅",
-        2 | 3 => "☁️",
-        45 | 48 => "🌫️",
-        51..=57 => "🌦️",
-        61..=67 | 80..=82 => "🌧️",
-        71..=77 | 85 | 86 => "🌨️",
-        95..=99 => "⛈️",
-        _ => "☁️",
-    }
-}
 /// One or two words for a WMO code.
 pub fn label(code: u8, is_day: bool) -> &'static str {
     match code {

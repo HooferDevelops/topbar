@@ -1,6 +1,6 @@
 use super::View;
 use crate::gfx::{T, icons};
-use crate::services::wallpaper::{CMD, Item, WallpaperCmd, same_file, seed};
+use crate::services::wallpaper::{CMD, Item, Picker, WallpaperCmd, same_file, seed};
 use crate::state::State;
 use crate::ui::*;
 use std::path::PathBuf;
@@ -61,7 +61,15 @@ impl View for WallpaperView {
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let mut r = r.inset(super::PAD);
         let mut h = super::header(ui, &mut r, "Wallpaper");
-        self.folder(ui, &mut h, s);
+        if picker_button(ui, &mut h, "file", icons::PICTURE, "Choose file") || ui.key_with(b'O' as u16, true, false, false) {
+            CMD.send(WallpaperCmd::Browse(Picker::File));
+        }
+        h.cut_right(8.0);
+        let folder = &s.wallpaper.folder;
+        let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+        if picker_button(ui, &mut h, "folder", icons::FOLDER, &name) {
+            CMD.send(WallpaperCmd::Browse(Picker::Folder));
+        }
 
         let n = s.wallpaper.items.len();
         if n == 0 {
@@ -109,22 +117,19 @@ impl View for WallpaperView {
     }
 }
 
-impl WallpaperView {
-    fn folder(&self, ui: &mut Ui, h: &mut Rect, s: &State) {
-        let t = T::new(13.0).semibold();
-        let name = s.wallpaper.folder.file_name().or(Some(s.wallpaper.folder.as_os_str())).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let w = (ui.text_w(&name, t) + if name.is_empty() { 36.0 } else { 48.0 }).min(260.0).min(h.w);
-        let w = ui.spring("folder-w", w, Spring::SNAPPY);
-        let b = h.cut_right(w).right_center(w, 28.0);
-        let q = ui.interact("folder", b);
-        ui.fill(b, 14.0, ui.theme.card.mix(ui.theme.card_hover, q.hover_t).fade(1.0 - 0.25 * q.press_t));
-        ui.icon(b.left_center(38.0, 28.0), icons::FOLDER, 13.0, white(0.6 + 0.35 * q.hover_t));
-        ui.text(rect(b.x + 34.0, b.y, (b.w - 44.0).max(0.0), b.h), &name, t);
-        if q.clicked {
-            CMD.send(WallpaperCmd::Browse);
-        }
-    }
+fn picker_button(ui: &mut Ui, h: &mut Rect, id: &str, icon: &str, name: &str) -> bool {
+    let t = T::new(13.0).semibold();
+    let w = (ui.text_w(name, t) + if name.is_empty() { 36.0 } else { 48.0 }).min(260.0).min(h.w);
+    let w = ui.spring((id, "width"), w, Spring::SNAPPY);
+    let b = h.cut_right(w).right_center(w, 28.0);
+    let q = ui.interact(id, b);
+    ui.fill(b, 14.0, ui.theme.card.mix(ui.theme.card_hover, q.hover_t).fade(1.0 - 0.25 * q.press_t));
+    ui.icon(b.left_center(38.0, 28.0), icon, 13.0, white(0.6 + 0.35 * q.hover_t));
+    ui.text(rect(b.x + 34.0, b.y, (b.w - 44.0).max(0.0), b.h), name, t);
+    q.clicked
+}
 
+impl WallpaperView {
     fn keys(&mut self, ui: &mut Ui, s: &mut State, n: usize, current: Option<usize>) {
         let from = self.sel.or(current);
         let page = COLS * 4;

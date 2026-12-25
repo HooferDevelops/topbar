@@ -15,10 +15,10 @@ pub enum Cover {
 }
 
 /// `area` is the bar's place, `mon` its monitor.
-pub fn cover(area: &RECT, mon: &RECT) -> Cover {
-    if fullscreen_app(mon) {
+pub fn cover(foreground: HWND, area: Option<&RECT>, mon: &RECT) -> Cover {
+    if fullscreen_app(foreground, mon) {
         Cover::Fullscreen
-    } else if windows_over(area) {
+    } else if area.is_some_and(windows_over) {
         Cover::Window
     } else {
         Cover::Desktop
@@ -26,12 +26,14 @@ pub fn cover(area: &RECT, mon: &RECT) -> Cover {
 }
 
 /// The window in front covers the whole monitor, and is not ours or the shell's.
-pub fn fullscreen_app(mon: &RECT) -> bool {
+fn fullscreen_app(f: HWND, mon: &RECT) -> bool {
     unsafe {
-        let f = GetForegroundWindow();
+        if f.is_invalid() || !IsWindowVisible(f).as_bool() || IsIconic(f).as_bool() {
+            return false;
+        }
         let mut pid = 0;
         GetWindowThreadProcessId(f, Some(&mut pid));
-        if f.is_invalid() || pid == std::process::id() || f == GetShellWindow() || f == GetDesktopWindow() {
+        if pid == std::process::id() || f == GetShellWindow() || f == GetDesktopWindow() {
             return false;
         }
         let mut name = [0u16; 64];
@@ -116,6 +118,17 @@ impl Reveal {
     pub fn shown(&self) -> bool {
         self.shown
     }
+
+    /// Only the pointer needs polling. Foreground changes and shortcuts wake the loop directly.
+    pub fn poll_ms(&self, cover: Cover) -> u32 {
+        if self.shown || self.edge.is_some() {
+            33
+        } else if cover == Cover::Fullscreen {
+            125
+        } else {
+            50
+        }
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +172,19 @@ mod tests {
     }
 
     #[test]
+    fn hidden_game_polls_slowly_until_edge_or_launcher() {
+        let mut r = Reveal::default();
+        let away = Look { away: true, cover: Cover::Fullscreen, ..Default::default() };
+        assert!(!r.step(1.0, away));
+        assert_eq!(r.poll_ms(away.cover), 125);
+        assert!(!r.step(1.125, Look { edge: true, ..away }));
+        assert_eq!(r.poll_ms(away.cover), 33);
+        assert!(r.step(1.13, Look { needed: true, ..away }));
+        assert!(r.step(1.4, away));
+        assert!(!r.step(1.5, away));
+    }
+
+    #[test]
     fn shows_at_once_when_needed_or_when_the_desktop_is_free() {
         for l in [Look { away: true, needed: true, ..Default::default() }, Look::default()] {
             let mut r = Reveal { shown: false, ..Default::default() };
@@ -173,7 +199,8 @@ mod tests {
         let mon = RECT { left: 0, top: 0, right: unsafe { GetSystemMetrics(SM_CXSCREEN) }, bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) } };
         let mid = (mon.left + mon.right) / 2;
         let t = std::time::Instant::now();
-        let c = cover(&RECT { left: mid - 600, top: mon.top, right: mid + 600, bottom: mon.top + 44 }, &mon);
+        let area = RECT { left: mid - 600, top: mon.top, right: mid + 600, bottom: mon.top + 44 };
+        let c = cover(unsafe { GetForegroundWindow() }, Some(&area), &mon);
         println!("{c:?} in {:?}, pointer {:?}, asks {}", t.elapsed(), pointer(), asks(c));
     }
 }

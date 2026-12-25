@@ -1,6 +1,6 @@
 use super::preview::{Link, Preview};
 use super::{H, Pill};
-use crate::gfx::{Layer, T, icons};
+use crate::gfx::{Layer, icons};
 use crate::island::Panel;
 use crate::services::apps::{AppCmd, AppItem, CMD};
 use crate::state::State;
@@ -63,7 +63,6 @@ const DOT_Y: f32 = 29.4;
 /// Half the island's width while it shows the clock.
 const ISLAND: f32 = 90.0;
 const HOP: f64 = 0.52;
-const LETTER: T = T::new(12.0).bold().center();
 
 thread_local! {
     static ROOM: Shared<f32> = const { Shared::new(f32::INFINITY) };
@@ -141,7 +140,7 @@ impl AppsPill {
         let l = rect(r.x + EDGE - size * 0.5, r.y + ICON_Y - size * 0.5 - q.hover_t, size, size);
         let half = (size - 1.0) * 0.5;
         for (x, y) in [(l.x, l.y), (l.x + half + 1.0, l.y), (l.x, l.y + half + 1.0), (l.x + half + 1.0, l.y + half + 1.0)] {
-            ui.fill_gradient(rect(x, y, half, half), 0.8, (l.x, l.y), (l.right(), l.bottom()), &[(0.0, hex(0x7AD6FF)), (0.5, hex(0x3FA9F0)), (1.0, hex(0x1B74D8))]);
+            ui.fill(rect(x, y, half, half), 0.6, ui.theme.text);
         }
     }
 
@@ -303,9 +302,7 @@ impl AppsPill {
         }
         let t = ui.toggle_t(("icon", &id), c.item.icon.is_some());
         if t < 1.0 {
-            let letter = c.item.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            ui.fill(at.inset(1.5), 6.0, white(0.14 * alpha * (1.0 - t)));
-            ui.text(at, &letter, LETTER.color(white(0.8 * alpha * (1.0 - t))));
+            ui.symbol(at, icons::APP, size * 0.86, alpha * (1.0 - t));
         }
         if let Some(img) = &c.item.icon {
             ui.image_fit(img, at, alpha * t);
@@ -370,10 +367,11 @@ impl AppsPill {
     }
 
     /// The bar under the focused app slides from one app to the next.
-    fn focus_bar(&mut self, ui: &mut Ui, r: Rect, x0: f32) {
+    fn step_focus(&mut self, dt: f32) -> bool {
         let f = self.cells.iter().find(|c| c.item.focused && !c.gone);
         if let Some(c) = f {
             if c.item.id != self.focused {
+                self.focused.clone_from(&c.item.id);
                 let from = if self.bar_on.v < 0.05 { 0.0 } else { self.bar_x - c.x.v };
                 self.bar.iter_mut().for_each(|b| b.v += from);
                 if self.bar_on.v < 0.05 {
@@ -383,12 +381,18 @@ impl AppsPill {
             self.bar_x = c.x.v;
             let (fast, slow) = (Spring { response: 0.22, damping: 0.95 }, Spring { response: 0.36, damping: 0.92 });
             let right = self.bar[0].v + self.bar[1].v < 0.0;
-            self.bar[0].step(-7.0, if right { slow } else { fast }, ui.dt);
-            self.bar[1].step(7.0, if right { fast } else { slow }, ui.dt);
+            self.bar[0].step(-7.0, if right { slow } else { fast }, dt);
+            self.bar[1].step(7.0, if right { fast } else { slow }, dt);
+        } else {
+            self.focused.clear();
         }
-        self.focused = f.map(|c| c.item.id.clone()).unwrap_or_default();
-        self.bar_on.step(!self.focused.is_empty() as u8 as f32, Spring::SNAPPY, ui.dt);
-        if !(self.bar_on.settled() && self.bar[0].settled() && self.bar[1].settled()) {
+        self.bar_on.step(f.is_some() as u8 as f32, Spring::SNAPPY, dt);
+        // The edges stop moving on focus loss. Only the fade needs frames then.
+        !self.bar_on.settled() || (f.is_some() && self.bar.iter().any(|b| !b.settled()))
+    }
+
+    fn focus_bar(&mut self, ui: &mut Ui, r: Rect, x0: f32) {
+        if self.step_focus(ui.dt) {
             ui.repaint();
         }
         let k = self.bar_on.v.clamp(0.0, 1.0);
@@ -429,7 +433,10 @@ fn menu(a: &AppItem) -> Box<Menu> {
     v.push(if a.pinned { Item::new(icons::UNPIN, "Unpin", send(AppCmd::Unpin)) } else { Item::new(icons::PIN, "Pin", send(AppCmd::Pin)) });
     if n > 0 {
         v.push(Item::separator());
-        v.push(Item::new(icons::CLOSE, if n > 1 { "Close all" } else { "Close" }, send(AppCmd::CloseAll)).danger());
+        v.push(Item::new(icons::CLOSE, if n > 1 { "Close all" } else { "Close" }, send(AppCmd::CloseAll)));
+        if let Some(cmd) = a.end_task() {
+            v.push(Item::new(icons::STOP, "End task", move |_, _| CMD.send(cmd.clone())).danger());
+        }
     }
     Menu::new(v)
 }
@@ -481,6 +488,28 @@ impl Pill for AppsPill {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_focus_mid_slide_stops_repainting_after_fade() {
+        let mut pill = AppsPill::default();
+        pill.cells.push(Cell {
+            item: AppItem { id: "app".into(), focused: true, ..Default::default() },
+            x: Anim::at(0.0),
+            on: Anim::at(1.0),
+            gone: false,
+            bounce: None,
+            flash: None,
+        });
+        let dt = 1.0 / 60.0;
+        assert!(pill.step_focus(dt));
+        pill.cells.clear();
+        assert!(pill.step_focus(dt));
+        for _ in 0..60 {
+            pill.step_focus(dt);
+        }
+        assert!(!pill.step_focus(dt));
+        assert_eq!(pill.bar_on.v, 0.0);
+    }
 
     #[test]
     fn dragging_moves_one_app() {

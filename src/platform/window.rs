@@ -223,8 +223,7 @@ struct Shell {
     /// 0 in place .. 1 above the screen
     slide: Anim,
     cover: Cover,
-    /// The bar came back and waits for a first look at the screen behind it.
-    waiting: Option<Instant>,
+    excluded: bool,
     capture: Option<Capture>,
     prev_foreground: HWND,
     focused: bool,
@@ -237,10 +236,31 @@ struct Shell {
 }
 
 /// How far the bar slides, in logical units: itself and its shadow.
-const TRAVEL: f32 = bar::TOP + bar::H + 22.0;
+// The tallest resting island is 44 high. Allow for spring overshoot and the solid shadow.
+const COMPACT_BOTTOM: f32 = bar::TOP + 48.0;
+const TRAVEL: f32 = COMPACT_BOTTOM + 38.0;
+
+fn surface_height(bottom: f32, scale: f32, current: u32, full: u32) -> u32 {
+    if bottom <= COMPACT_BOTTOM {
+        return ((TRAVEL * scale).ceil() as u32).min(full);
+    }
+    // Grow in chunks, then keep that allocation until the panel closes.
+    let needed = ((bottom + 72.0) * scale).ceil() as u32;
+    current.max(needed.next_multiple_of(128)).min(full)
+}
 
 fn reserves(c: &config::Config) -> bool {
     c.show == Show::Always && c.reserve_space
+}
+
+fn capture_mode(cfg: &config::Config, hidden: bool, cover: Cover, excluded: bool) -> capture::Mode {
+    if hidden || cover == Cover::Fullscreen || cfg.style != Style::Glass {
+        capture::Mode::Off
+    } else if excluded && !cfg.in_screenshots {
+        capture::Mode::Live
+    } else {
+        capture::Mode::Still
+    }
 }
 
 fn create(class: PCWSTR, proc: WNDPROC, ex: WINDOW_EX_STYLE) -> Result<HWND> {
@@ -291,9 +311,10 @@ pub fn run() -> Result<()> {
     let scale = mon.dpi * cfg.scale;
     let gfx = Gfx::new(&cfg.font)?;
     let w = (mon.rect.right - mon.rect.left) as u32;
-    let h = ((bar::TOP + bar::H + 20.0) * scale) as u32;
+    let h = surface_height(0.0, scale, 0, (mon.rect.bottom - mon.rect.top) as u32);
     let target = WindowTarget::new(&gfx, view, (w, h))?;
     let state = State::empty(cfg.clone());
+    let cover = reveal::cover(unsafe { GetForegroundWindow() }, None, &mon.rect);
     let mut sh = Shell {
         view,
         input,
@@ -306,8 +327,8 @@ pub fn run() -> Result<()> {
         hidden: false,
         reveal: Reveal::default(),
         slide: Anim::default(),
-        cover: Cover::default(),
-        waiting: None,
+        cover,
+        excluded: false,
         capture: None,
         still: None,
         prev_foreground: HWND::default(),
@@ -327,6 +348,7 @@ pub fn run() -> Result<()> {
     super::autostart::apply(sh.cfg.autostart);
     config::watch();
     crate::services::start_all();
+    crate::services::update::start();
     sh.frame()?;
     taskbar::apply(sh.cfg.hide_taskbar);
 
@@ -352,7 +374,12 @@ pub fn run() -> Result<()> {
 
 impl Shell {
     fn relayout(&mut self) {
-        self.mon = monitor(self.cfg.monitor);
+        let mon = monitor(self.cfg.monitor);
+        if mon.handle != self.mon.handle || mon.rect != self.mon.rect {
+            self.capture = None;
+            self.app.ui.backdrop = None;
+        }
+        self.mon = mon;
         self.scale = self.mon.dpi * self.cfg.scale;
         let r = self.mon.rect;
         let area = reserves(&self.cfg).then_some((r, ((bar::TOP + bar::H + 8.0) * self.scale) as i32));
@@ -374,29 +401,37 @@ impl Shell {
 
     /// Sets up what glass needs, or takes it down.
     fn glass(&mut self) {
+        let exclude = self.cfg.style == Style::Glass && !self.cfg.in_screenshots;
+        if self.excluded != exclude && unsafe { SetWindowDisplayAffinity(self.view, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }.is_ok() {
+            self.excluded = exclude;
+        }
+        let mode = capture_mode(&self.cfg, self.hidden, self.cover, self.excluded);
+        if mode == capture::Mode::Off {
+            if self.hidden || self.cover == Cover::Fullscreen {
+                self.capture = None;
+                self.app.ui.backdrop = None;
+                return;
+            }
+            if let Some(c) = &self.capture {
+                c.set(mode);
+            }
+            return;
+        }
         let r = self.mon.rect;
         let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
-        let want = self.cfg.style == Style::Glass && !self.hidden;
-        if want && self.app.ui.backdrop.as_ref().is_none_or(|b| b.size != size) {
+        if self.app.ui.backdrop.as_ref().is_none_or(|b| b.size != size) {
             self.capture = None;
             match Backdrop::new(&self.app.ui.d3d, size) {
                 Ok(b) => {
-                    let adapter = unsafe { self.app.ui.dxgi.GetAdapter() };
-                    self.capture = adapter.ok().map(|adapter| Capture::new(capture::Target { adapter, monitor: self.mon.handle, rect: r, to: b.shared }));
+                    self.capture = Some(Capture::new(capture::Target { dev: self.app.ui.d3d.clone(), monitor: self.mon.handle, rect: r }));
                     self.app.ui.backdrop = Some(b);
                 }
                 Err(e) => crate::log!("glass: {e:#}"),
             }
         }
-        let Some(c) = &self.capture else { return };
-        let live = want && !self.cfg.in_screenshots;
-        // Otherwise glass would see itself.
-        let out = unsafe { SetWindowDisplayAffinity(self.view, if live { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }.is_ok();
-        c.set(match want {
-            false => capture::Mode::Off,
-            true if live && out => capture::Mode::Live,
-            true => capture::Mode::Still,
-        });
+        if let Some(c) = &self.capture {
+            c.set(mode);
+        }
     }
 
     /// Decides whether the bar is on the screen. True if it has to be asked again soon.
@@ -414,8 +449,12 @@ impl Shell {
             if let Some((x, y)) = reveal::pointer().map(|p| ((p.0 - o.0) as f32 / k, (p.1 - o.1) as f32 / k)) {
                 let p = self.app.place();
                 let inside = x >= p.x - 30.0 && x < p.right() + 30.0;
-                look.edge = inside && (0.0..1.0 / k).contains(&y) && reveal::asks(self.cover);
-                look.needed = self.reveal.shown() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.app.regions().iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
+                let edge = inside && (0.0..1.0 / k).contains(&y);
+                let over = self.reveal.shown() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.region.iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
+                if (edge || over) && reveal::asks(self.cover) {
+                    look.edge = edge;
+                    look.needed = over;
+                }
             }
         }
         let was = self.reveal.shown();
@@ -426,7 +465,6 @@ impl Shell {
                 let _ = ShowWindow(self.input, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
                 if on && self.hidden {
                     self.hidden = false;
-                    self.waiting = (self.cfg.style == Style::Glass).then(Instant::now);
                     self.glass();
                     let _ = ShowWindow(self.view, SW_SHOWNOACTIVATE);
                     for w in [self.view, self.input] {
@@ -443,22 +481,20 @@ impl Shell {
             self.hidden = true;
             let _ = unsafe { ShowWindow(self.view, SW_HIDE) };
             self.glass();
+            self.app.ui.suspend();
         }
         away
     }
 
-    /// Moves the bar in or out. The first look at the screen behind it takes a moment.
+    /// Moves the bar in or out.
     fn slide(&mut self, dt: f32) -> Result<()> {
-        if self.waiting.is_some_and(|t| t.elapsed().as_millis() > 120 || self.capture.as_ref().is_none_or(|c| c.ready())) {
-            self.waiting = None;
-        }
-        let up = !self.reveal.shown() || self.waiting.is_some();
-        let was = self.slide.v;
+        let up = !self.reveal.shown();
         self.slide.step(up as u8 as f32, Spring { response: if up { 0.24 } else { 0.30 }, damping: 1.0 }, dt);
-        self.dirty |= !self.slide.settled() || self.waiting.is_some();
-        if self.slide.v != was {
-            self.app.lift = (self.slide.v * TRAVEL * self.scale).round();
-            self.target.lift(self.app.lift)?;
+        self.dirty |= !self.slide.settled();
+        let lift = (self.slide.v * TRAVEL * self.scale).round();
+        if lift != self.app.lift {
+            self.app.lift = lift;
+            self.target.lift(lift)?;
         }
         Ok(())
     }
@@ -467,10 +503,7 @@ impl Shell {
     fn fit(&mut self) -> Result<()> {
         let w = (self.mon.rect.right - self.mon.rect.left) as u32;
         let full = (self.mon.rect.bottom - self.mon.rect.top) as u32;
-        let need = ((self.app.island.bottom() + 70.0) * self.scale) as u32;
-        let small = ((bar::TOP + bar::H + 20.0) * self.scale) as u32;
-        let open = self.app.wants_focus() || need > small + (12.0 * self.scale) as u32 + (50.0 * self.scale) as u32;
-        let h = if open { full } else { small };
+        let h = surface_height(self.app.island.bottom(), self.scale, self.target.size().1, full);
         if (w, h) != self.target.size() {
             unsafe {
                 let r = self.mon.rect;
@@ -482,19 +515,15 @@ impl Shell {
     }
 
     fn frame(&mut self) -> Result<Vec<Outside>> {
-        self.fit()?;
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.app.s.now = chrono::Local::now();
         self.slide(dt)?;
-        if let (Some(c), Some(b)) = (&self.capture, &self.app.ui.backdrop)
-            && c.fresh()
-        {
-            b.touch();
-        }
+        self.app.layout((self.mon.rect.right - self.mon.rect.left) as u32, self.scale, dt);
+        self.fit()?;
         let sf = self.target.surface(&self.app.ui)?;
-        let out = self.app.frame(sf, self.scale, dt, None)?;
+        let out = self.app.paint(sf, None)?;
         self.target.present()?;
         self.update_region();
         if let Some(c) = &self.capture {
@@ -502,7 +531,7 @@ impl Shell {
             let k = self.scale;
             let px =
                 |r: Rect| RECT { left: (r.x * k) as i32, top: (r.y * k - self.app.lift) as i32, right: (r.right() * k) as i32, bottom: (r.bottom() * k - self.app.lift) as i32 };
-            c.watch(&self.app.shapes().map(|r| px(r.inset(-24.0))).collect::<Vec<_>>());
+            c.watch(self.app.shapes().map(|r| px(r.inset(-24.0))));
             let picture = self.app.s.wallpaper.thumb.as_ref().map(|t| t.id);
             if std::mem::replace(&mut self.still, picture) != picture {
                 c.again();
@@ -643,7 +672,8 @@ impl Shell {
                 return Ok(false);
             }
             self.dirty |= n > 0 || self.app.s.request.is_some();
-            if !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg) {
+            let changed = !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg);
+            if changed {
                 let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
                 if (old.monitor, old.scale, reserves(&old)) != (self.cfg.monitor, self.cfg.scale, reserves(&self.cfg)) {
                     self.relayout();
@@ -672,27 +702,36 @@ impl Shell {
                 self.app.island.close_popover(&mut self.app.ui);
                 self.dirty = true;
             }
-            let every = if self.cfg.show == Show::Auto { 250 } else { 2000 };
-            if full || check_at.elapsed().as_millis() >= every {
+            let every = if self.cfg.show == Show::Auto && self.cover != Cover::Fullscreen { 250 } else { 1000 };
+            if full || relayout || changed || check_at.elapsed().as_millis() >= every {
                 check_at = Instant::now();
-                self.cover = match self.cfg.show {
-                    Show::Auto => {
-                        let (p, m, k) = (self.app.place(), self.mon.rect, self.scale);
-                        let area = RECT { left: m.left + (p.x * k) as i32, top: m.top, right: m.left + (p.right() * k) as i32, bottom: m.top + (p.bottom() * k) as i32 };
-                        reveal::cover(&area, &m)
-                    }
-                    _ if reveal::fullscreen_app(&self.mon.rect) => Cover::Fullscreen,
-                    _ => Cover::Desktop,
-                };
+                let (p, m, k) = (self.app.place(), self.mon.rect, self.scale);
+                let area = RECT { left: m.left + (p.x * k) as i32, top: m.top, right: m.left + (p.right() * k) as i32, bottom: m.top + (p.bottom() * k) as i32 };
+                let fg = unsafe { GetForegroundWindow() };
+                // Opening a panel takes focus, but the game is still underneath it.
+                let fg = if fg == self.input { self.prev_foreground } else { fg };
+                let cover = reveal::cover(fg, (self.cfg.show == Show::Auto).then_some(&area), &m);
+                let was_full = self.cover == Cover::Fullscreen;
+                self.cover = cover;
+                if was_full != (cover == Cover::Fullscreen) {
+                    self.glass();
+                    self.dirty = true;
+                }
             }
             self.feed();
             let polls = self.visibility(start.elapsed().as_secs_f64());
+            if let (Some(c), Some(b)) = (&self.capture, &self.app.ui.backdrop)
+                && let Some(near) = c.copy(&self.app.ui.imm, &b.tex, b.size)
+            {
+                b.touch();
+                self.dirty |= near;
+            }
 
             let (animating, at) = self.app.ui.wants();
             let since = self.last.elapsed().as_secs_f64();
             let due = at - self.app.ui.time - since;
             if !self.hidden && (self.dirty || animating || due <= 0.0) {
-                let running = animating || at - self.app.ui.time < 0.05;
+                let running = animating || !self.slide.settled() || at - self.app.ui.time < 0.05;
                 if !running || since > 0.1 {
                     // Waking from idle: do not integrate the time spent asleep into springs.
                     self.app.ui.time += (since - 1.0 / 120.0).max(0.0);
@@ -735,7 +774,7 @@ impl Shell {
                 continue;
             }
             let most = match (polls, self.cfg.show) {
-                (true, _) => 33.0,
+                (true, _) => self.reveal.poll_ms(self.cover) as f64,
                 (_, Show::Auto) => 250.0,
                 _ => 2000.0,
             };
@@ -743,7 +782,7 @@ impl Shell {
             unsafe {
                 let more = P.with_borrow(|p| !p.buttons.is_empty() || p.woke);
                 if !more {
-                    let exact = timer.filter(|t| ms < 100.0 && SetWaitableTimer(*t, &(-(ms * 1e4) as i64).min(-1), 0, None, None, false).is_ok());
+                    let exact = timer.filter(|t| !self.hidden && ms < 100.0 && SetWaitableTimer(*t, &(-(ms * 1e4) as i64).min(-1), 0, None, None, false).is_ok());
                     let (h, ms) = (exact.map(|t| [t]), if exact.is_some() { 200 } else { ms.ceil() as u32 });
                     MsgWaitForMultipleObjectsEx(h.as_ref().map(|h| &h[..]), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
@@ -780,5 +819,80 @@ impl Shell {
                 let _ = ImmReleaseContext(self.input, c);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capture::Mode;
+
+    #[test]
+    #[ignore = "needs an interactive desktop and desktop duplication"]
+    fn live_glass_resume() -> Result<()> {
+        let m = monitor(0);
+        let size = ((m.rect.right - m.rect.left) as u32, (m.rect.bottom - m.rect.top) as u32);
+        let mut g = Gfx::new("")?;
+        println!("renderer created, monitor {size:?}");
+        let bar = crate::gfx::target::TextureTarget::new(&g, (size.0, 96))?;
+        let b = Backdrop::new(&g.d3d, size)?;
+        let c = Capture::new(capture::Target { dev: g.d3d.clone(), monitor: m.handle, rect: m.rect });
+        println!("capture ready");
+        for _ in 0..2 {
+            c.set(Mode::Live);
+            let start = Instant::now();
+            let mut first = None;
+            let mut costs = vec![];
+            while start.elapsed().as_secs() < 3 && (first.is_none() || costs.len() < 120) {
+                let t = Instant::now();
+                if c.copy(&g.imm, &b.tex, size).is_some() {
+                    b.touch();
+                    b.prepare(&g.imm, [0, size.0, 96]);
+                    first.get_or_insert(start.elapsed());
+                }
+                g.begin(&bar.surface.bmp, 1.0);
+                g.fill(crate::ui::rect(0.0, 0.0, 200.0, 40.0), 20.0, crate::ui::white(0.5));
+                g.end()?;
+                unsafe { g.imm.Flush() };
+                costs.push(t.elapsed());
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            c.set(Mode::Off);
+            costs.sort();
+            println!("first picture {first:?}, UI submit median {:?}, p95 {:?}, max {:?}", costs[costs.len() / 2], costs[costs.len() * 95 / 100], costs.last());
+            assert!(first.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_shadow_fits_and_short_panels_avoid_full_surfaces() {
+        for k in [0.75, 1.0, 1.25, 1.5, 2.0] {
+            let small = surface_height(0.0, k, 0, 2160);
+            for bottom in [44.0, 50.0, 54.0] {
+                assert_eq!(surface_height(bottom, k, 2160, 2160), small);
+                assert!(small as f32 >= (bottom + 38.0) * k);
+            }
+            let panel = surface_height(300.0, k, small, 2160);
+            assert!(panel as f32 >= 372.0 * k && panel < 2160);
+            assert_eq!(surface_height(245.0, k, panel, 2160), panel);
+            assert_eq!(surface_height(2160.0 / k, k, panel, 2160), 2160);
+        }
+    }
+
+    #[test]
+    fn glass_pauses_for_games_even_with_the_launcher_open() {
+        let mut cfg = config::Config::default();
+        assert_eq!(capture_mode(&cfg, false, Cover::Desktop, true), Mode::Live);
+        assert_eq!(capture_mode(&cfg, true, Cover::Window, true), Mode::Off);
+        for hidden in [true, false] {
+            assert_eq!(capture_mode(&cfg, hidden, Cover::Fullscreen, true), Mode::Off);
+        }
+        assert_eq!(capture_mode(&cfg, false, Cover::Window, true), Mode::Live);
+        assert_eq!(capture_mode(&cfg, false, Cover::Desktop, false), Mode::Still);
+        cfg.in_screenshots = true;
+        assert_eq!(capture_mode(&cfg, false, Cover::Desktop, true), Mode::Still);
+        cfg.style = Style::Solid;
+        assert_eq!(capture_mode(&cfg, false, Cover::Desktop, true), Mode::Off);
     }
 }

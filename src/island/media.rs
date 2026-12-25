@@ -193,7 +193,7 @@ impl Compact for MediaCompact {
         let c = s.media.art_color.unwrap_or(ui.theme.strong);
         let (_, ch, h) = c.to_oklch();
         ui.circle(r.cx(), r.cy(), 12.0, Color::from_oklch(0.34, ch.min(0.12), h));
-        ui.icon(r, icons::MUSIC, 11.0, Color::from_oklch(0.78, ch.min(0.12), h));
+        ui.symbol(r, icons::MUSIC, 11.0, 1.0);
         true
     }
 }

@@ -1,8 +1,8 @@
 use super::Pill;
 use crate::gfx::{Layer, T};
 use crate::island::Panel;
+use crate::island::weather;
 use crate::services::system::Battery;
-use crate::services::weather;
 use crate::state::State;
 use crate::ui::*;
 
@@ -126,8 +126,7 @@ impl Pill for Status {
                 Self::part(ui, r, xw, p.weather, "weather", Panel::Weather);
             }
             ui.layer(l(sky), |ui| {
-                let e = weather::emoji(s.weather.code, s.weather.is_day);
-                ui.text(rect(xw - 4.0, r.y, 24.0, r.h), e, T::new(15.0).center());
+                weather::icon(ui, rect(xw - 1.0, r.cy() - 9.0, 18.0, 18.0), s.weather.code, s.weather.is_day);
                 ui.rolling_text("temp", rect(xw + 23.0, r.y, p.weather - 23.0, r.h), &s.temp(s.weather.temp_c), T1);
             });
         }

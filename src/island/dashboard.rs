@@ -30,14 +30,6 @@ const SIDE_LABEL: T = T::new(13.0).medium().faint();
 const VALUE: T = T::new(15.5).bold();
 const NONE: T = T::new(15.5).medium().faint();
 
-/// Card icons, 16*16.
-const TIMER: &str =
-    "M8 3.4a5.6 5.6 0 1 1 0 11.2a5.6 5.6 0 1 1 0-11.2z M7.35 5.9L7.35 9.5 9.5 11.5 10.4 10.55 8.65 8.95 8.65 5.9z M6.4 1.2h3.2a.6.6 0 0 1 0 1.3h-3.2a.6.6 0 0 1 0-1.3z";
-const MOON: &str = "M14 8.8A6.1 6.1 0 1 1 7.2 2 4.9 4.9 0 0 0 14 8.8z";
-const LAYERS: &str = "M8 1.4L14.8 4.9 8 8.4 1.2 4.9z M1.2 8L2.9 7.1 8 9.75 13.1 7.1 14.8 8 8 11.5z M1.2 11.1L2.9 10.2 8 12.85 13.1 10.2 14.8 11.1 8 14.6z";
-const TILES: &str = "M3 2h3a1.3 1.3 0 0 1 1.3 1.3v9.4a1.3 1.3 0 0 1-1.3 1.3h-3a1.3 1.3 0 0 1-1.3-1.3v-9.4a1.3 1.3 0 0 1 1.3-1.3z M10 2h3a1.3 1.3 0 0 1 1.3 1.3v2.4a1.3 1.3 0 0 1-1.3 1.3h-3a1.3 1.3 0 0 1-1.3-1.3v-2.4a1.3 1.3 0 0 1 1.3-1.3z M10 8.4h3a1.3 1.3 0 0 1 1.3 1.3v3a1.3 1.3 0 0 1-1.3 1.3h-3a1.3 1.3 0 0 1-1.3-1.3v-3a1.3 1.3 0 0 1 1.3-1.3z";
-const BELL: &str = "M8 1.4a4.7 4.7 0 0 0-4.7 4.7v2.7l-1.3 2.4a.6.6 0 0 0 .55.9h10.9a.6.6 0 0 0 .55-.9l-1.3-2.4v-2.7a4.7 4.7 0 0 0-4.7-4.7z M6.2 13a1.9 1.9 0 0 0 3.6 0z";
-
 #[derive(Default)]
 pub struct Dashboard {
     /// What the media row showed last, so it can fade out with its content.
@@ -96,15 +88,12 @@ fn fresh_text(ui: &mut Ui, id: &str, r: Rect, text: &str, t: T) -> f32 {
     ui.layer(Layer { opacity: k, blur: (1.0 - k) * 4.0, offset: (0.0, (1.0 - k) * 4.0), ..Default::default() }, |ui| ui.text(r, text, t))
 }
 
-/// Card with an icon (a tick if None) and label on top. Returns the response and the line for the value.
-fn card(ui: &mut Ui, id: &str, r: Rect, icon: Option<&'static str>, label: &str) -> (Response, Rect) {
+/// Card with an icon and label on top. Returns the response and the line for the value.
+fn card(ui: &mut Ui, id: &str, r: Rect, icon: &str, label: &str) -> (Response, Rect) {
     let q = ui.interact(id, r);
     back(ui, r, q.hover_t, q.press_t);
     let at = rect(r.x + 14.5, r.y + 11.5, 15.0, 15.0);
-    match icon {
-        Some(d) => ui.svg(d, 16.0, at, white(0.66)),
-        None => ui.icon(at, icons::CHECK, 13.0, white(0.66)),
-    }
+    ui.symbol(at, icon, 14.0, 1.0);
     ui.text(rect(r.x + 36.0, r.y + 9.0, r.w - 50.0, 20.0), label, LABEL);
     (q, rect(r.x + 14.0, r.y + 34.5, r.w - 28.0, 24.0))
 }
@@ -169,7 +158,7 @@ impl Dashboard {
     }
 
     fn timer(ui: &mut Ui, r: Rect, s: &State) {
-        let (q, v) = card(ui, "timer", r, Some(TIMER), "Timer");
+        let (q, v) = card(ui, "timer", r, icons::TIMER, "Timer");
         if q.clicked {
             ui.cmd(Cmd::Open(Panel::Timer));
         }
@@ -187,8 +176,7 @@ impl Dashboard {
         if t.ringing {
             let k = 0.5 + 0.5 * ((s.time * 6.0).sin() as f32 * 0.5 + 0.5);
             ui.repaint_after(1.0 / 30.0);
-            let c = ui.theme.strong;
-            ui.svg(BELL, 16.0, v.left_center(16.0, 16.0), c.fade(k));
+            ui.symbol(v.left_center(16.0, 16.0), icons::BELL, 15.0, k);
             let label = if t.label.is_empty() { "Done" } else { &t.label };
             ui.text(rect(v.x + 24.0, v.y, v.w - 24.0, v.h), label, VALUE);
         } else {
@@ -198,7 +186,7 @@ impl Dashboard {
     }
 
     fn focus(ui: &mut Ui, r: Rect, s: &State) {
-        let (q, v) = card(ui, "focus", r, Some(MOON), "Focus");
+        let (q, v) = card(ui, "focus", r, icons::MOON, "Focus");
         if q.clicked {
             ui.cmd(Cmd::Open(Panel::Focus));
         }
@@ -220,7 +208,7 @@ impl Dashboard {
     }
 
     fn stash(ui: &mut Ui, r: Rect, s: &State) {
-        let (q, mut v) = card(ui, "stash", r, Some(LAYERS), "Stash");
+        let (q, mut v) = card(ui, "stash", r, icons::STASH, "Stash");
         if q.clicked {
             ui.cmd(Cmd::Open(Panel::Stash));
         }
@@ -239,7 +227,7 @@ impl Dashboard {
     }
 
     fn layouts(ui: &mut Ui, r: Rect, s: &mut State) {
-        let (q, v) = card(ui, "layouts", r, Some(TILES), "Layouts");
+        let (q, v) = card(ui, "layouts", r, icons::LAYOUT, "Layouts");
         let over = ui.enabled() && ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y));
         let t = ui.toggle_t("layouts-over", over);
         if t > 0.0 {
@@ -285,7 +273,7 @@ impl Dashboard {
     }
 
     fn todo(ui: &mut Ui, r: Rect, s: &State) {
-        let (q, v) = card(ui, "todo", r, None, "To do");
+        let (q, v) = card(ui, "todo", r, icons::CHECK, "To do");
         if q.clicked {
             ui.cmd(Cmd::Open(Panel::Todo));
         }
@@ -299,7 +287,7 @@ impl Dashboard {
     }
 
     fn notes(ui: &mut Ui, r: Rect, s: &State) {
-        let (q, v) = card(ui, "notes", r, Some(if s.notes.dnd { MOON } else { BELL }), "Notifications");
+        let (q, v) = card(ui, "notes", r, if s.notes.dnd { icons::MOON } else { icons::BELL }, "Notifications");
         if q.clicked {
             ui.cmd(Cmd::Open(Panel::Notifications));
         }
@@ -340,7 +328,7 @@ impl Dashboard {
         let head = rect(r.x + 8.0, r.y + 8.0, 46.0 + ui.text_w(&label, LABEL), 26.0);
         let q = ui.interact("today", head);
         ui.fill(head, 8.0, white(0.06 * q.hover_t));
-        calendar_icon(ui, rect(r.x + 16.0, r.y + 15.0, 12.0, 12.0));
+        ui.symbol(rect(r.x + 15.0, r.y + 14.0, 14.0, 14.0), icons::CALENDAR, 14.0, 1.0);
         fresh_text(ui, "day", rect(r.x + 36.0, r.y + 11.0, 160.0, 20.0), &label, LABEL.color(white(0.6 + 0.3 * q.hover_t)));
         let b = ui.icon_button("expand", rect(r.right() - 38.0, r.y + 6.0, 30.0, 30.0), icons::EXPAND, 12.0, white(0.72));
         if b.clicked || (q.clicked && day == today) {
@@ -390,14 +378,6 @@ impl Dashboard {
                 }
             }
         });
-    }
-}
-
-fn calendar_icon(ui: &Ui, r: Rect) {
-    ui.fill(r, 3.0, hex(0x2F80F5));
-    ui.fill(rect(r.x, r.y + 3.4, r.w, r.h - 3.4), 2.6, hex(0xD5E6FF));
-    for (i, j) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)] {
-        ui.fill(rect(r.x + 2.3 + i as f32 * 2.9, r.y + 5.2 + j as f32 * 3.0, 1.7, 1.7), 0.4, hex(0x3D78D8));
     }
 }
 

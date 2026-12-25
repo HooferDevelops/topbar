@@ -1,5 +1,5 @@
 use super::Pill;
-use crate::gfx::T;
+use crate::gfx::{T, icons};
 use crate::island::Panel;
 use crate::state::State;
 use crate::ui::*;
@@ -9,20 +9,6 @@ pub struct Cpu;
 const VAL: T = T::new(15.0).semibold().tabular();
 /// Samples in the sparkline.
 const SPARK: usize = 20;
-
-/// Blue processor with pins on every side.
-pub fn icon(ui: &mut Ui, r: Rect) {
-    let k = r.w / 16.0;
-    let at = |x: f32, y: f32, w: f32, h: f32| rect(r.x + x * k, r.y + y * k, w * k, h * k);
-    for p in [4.7, 7.4, 10.1] {
-        ui.fill(at(p, 0.4, 1.2, 15.2), 0.5 * k, hex(0x6FB1F7));
-        ui.fill(at(0.4, p, 15.2, 1.2), 0.5 * k, hex(0x6FB1F7));
-    }
-    let b = at(2.5, 2.5, 11.0, 11.0);
-    ui.fill_gradient(b, 2.8 * k, (b.x, b.y), (b.right(), b.bottom()), &[(0.0, hex(0x62B4FF)), (1.0, hex(0x2F78EC))]);
-    ui.circle(r.cx(), r.cy(), 2.5 * k, hex(0x112C58));
-    ui.circle(r.cx(), r.cy(), 1.1 * k, hex(0x5E8FD0));
-}
 
 /// Points of a history inside `r`, newest at the right edge, sliding left when `tick` moves on.
 /// `vals` are 0..1. Up to one sample lies left of `r`; clip when drawing.
@@ -78,7 +64,7 @@ impl Pill for Cpu {
         super::ram::hover(ui, r, q);
         let mut r = r.inset_xy(12.0, 0.0);
         let i = r.cut_left(16.0).center(16.0, 16.0);
-        icon(ui, i);
+        ui.symbol(i, icons::CPU, 16.0, 1.0);
         r.cut_left(8.0);
         r.cut_left(ui.rolling_text("value", r, &format!("{:.0}%", s.sys.cpu * 100.0), VAL) + 7.0);
         let g = r.left_center(30.0, 15.0);

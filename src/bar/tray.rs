@@ -66,22 +66,21 @@ pub fn ghost(ui: &mut Ui, s: &State) {
     let o = if s.tray.open { 1.0 } else { 1.0 - ((d.at.1 - H - 4.0) / 16.0).clamp(0.0, 1.0) };
     ui.layer(Layer { opacity: o, ..Default::default() }, |ui| {
         ui.fill(r, 11.0, ui.theme.panel_top.mix(white(1.0), 0.14));
-        if let Some(img) = &i.icon {
-            image(ui, img, d.at, 20.0, 1.0);
-        }
+        image(ui, i.icon.as_ref(), d.at, 20.0);
     });
 }
 
 /// Draws an icon at its own size if that is close to `size`, which keeps small ones sharp.
-fn image(ui: &mut Ui, img: &Image, c: (f32, f32), size: f32, opacity: f32) {
+fn image(ui: &mut Ui, img: Option<&Image>, c: (f32, f32), size: f32) {
+    let r = rect(c.0, c.1, 0.0, 0.0).center(size, size);
+    let Some(img) = img else { return ui.symbol(r, icons::APP, size, 0.9) };
     let k = ui.scale;
     let (w, h, px) = (img.w as f32, img.h as f32, size * k);
-    let r = rect(c.0, c.1, 0.0, 0.0);
     if w == h && w <= px + 0.5 && w >= px * 0.75 {
         let at = |v: f32| (v * k - w * 0.5).round() / k;
-        ui.image_fit(img, rect(at(c.0), at(c.1), w / k, h / k), opacity);
+        ui.image_fit(img, rect(at(c.0), at(c.1), w / k, h / k), 1.0);
     } else {
-        ui.image_fit(img, r.center(size, size), opacity);
+        ui.image_fit(img, r, 1.0);
     }
 }
 
@@ -162,11 +161,9 @@ impl Icons {
             let bg = area.center(cell.0.min(cell.1), cell.0.min(cell.1));
             let lit = ui.toggle_t(("sel", key), sel == Some(key)).max(q.hover_t);
             ui.fill(bg, 9.0, white(0.10 * lit * on));
-            if let Some(img) = &i.icon.icon
-                && on > 0.0
-            {
+            if on > 0.0 {
                 let z = (0.6 + 0.4 * i.on.v) * (1.0 - 0.10 * q.press_t);
-                ui.layer(Layer { opacity: on, blur: (1.0 - on) * 3.0, scale: (z, c.0, c.1), ..Default::default() }, |ui| image(ui, img, c, size, 1.0));
+                ui.layer(Layer { opacity: on, blur: (1.0 - on) * 3.0, scale: (z, c.0, c.1), ..Default::default() }, |ui| image(ui, i.icon.icon.as_ref(), c, size));
             }
             if q.hovered && dragged == 0 {
                 over = Some((i.icon.clone(), bg));

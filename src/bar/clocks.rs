@@ -1,5 +1,5 @@
 use super::{H, Pill};
-use crate::gfx::{Layer, T};
+use crate::gfx::{Layer, T, icons};
 use crate::island::{Panel, clock};
 use crate::state::State;
 use crate::ui::*;
@@ -28,24 +28,6 @@ fn width(ui: &mut Ui, l: &(String, String)) -> f32 {
     name(ui, &l.0) + 4.0 + ui.text_w(&l.1, T1)
 }
 
-fn globe(ui: &Ui, r: Rect) {
-    let (cx, cy, rad) = (r.cx(), r.cy(), r.w * 0.5);
-    ui.fill_gradient(r, rad, (r.x, r.y), (r.x + r.w * 0.4, r.bottom()), &[(0.0, hex(0x45D2FF)), (1.0, hex(0x1B6BF2))]);
-    let line = white(0.30);
-    ui.line((cx, r.y + 0.6), (cx, r.bottom() - 0.6), 0.9, line);
-    for (dy, w) in [(-0.40, 0.90), (0.0, 0.99), (0.40, 0.90)] {
-        ui.line((cx - rad * w, cy + rad * dy), (cx + rad * w, cy + rad * dy), 0.9, line);
-    }
-    // Meridians, half as wide as the globe.
-    let bend = |k: f32| (0..=8).map(|i| (i as f32 / 8.0 * 2.0 - 1.0) * 0.97).map(|v| (cx + k * rad * 0.52 * (1.0 - v * v).sqrt(), cy + rad * v)).collect::<Vec<_>>();
-    for k in [-1.0, 1.0] {
-        let p = bend(k);
-        for w in p.windows(2) {
-            ui.line(w[0], w[1], 0.9, line);
-        }
-    }
-}
-
 impl Pill for Clocks {
     fn visible(&self, s: &State) -> bool {
         !clock::clocks(s).is_empty()
@@ -72,7 +54,7 @@ impl Pill for Clocks {
         };
         let w: Vec<f32> = list.iter().map(|l| width(ui, l)).collect();
         if w.iter().sum::<f32>() + BETWEEN * w.len().saturating_sub(1) as f32 <= WIDE {
-            globe(ui, icon);
+            ui.symbol(icon, icons::GLOBE, 16.0, 1.0);
             let mut x = c.x;
             for (l, w) in list.iter().zip(w) {
                 one(ui, x, l);
@@ -95,7 +77,7 @@ impl Pill for Clocks {
         ui.repaint_after(TURN - (s.time - self.since) + 0.01);
         // The globe and the text sit in the middle together.
         let pad = ui.spring("pad", (c.w - w[self.at]) * 0.5, Spring::SMOOTH);
-        globe(ui, icon.offset(pad, 0.0));
+        ui.symbol(icon.offset(pad, 0.0), icons::GLOBE, 16.0, 1.0);
         for (i, l) in list.iter().enumerate() {
             let t = ui.spring(("on", i), (i == self.at) as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
             if t > 0.01 {

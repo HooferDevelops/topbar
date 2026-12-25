@@ -8,7 +8,6 @@ use chrono::{DateTime, Local};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const BELL: &str = "M12 2.2c-3.7 0-6.3 2.8-6.3 6.4v3.1c0 1-.3 1.9-.9 2.7l-1.1 1.5c-.8 1.1 0 2.5 1.3 2.5h14c1.3 0 2.1-1.4 1.3-2.5l-1.1-1.5c-.6-.8-.9-1.7-.9-2.7V8.6c0-3.6-2.6-6.4-6.3-6.4zM9.2 19.9c.4 1.2 1.5 2 2.8 2s2.4-.8 2.8-2z";
 const BELL_OFF: &str = "\u{E7ED}";
 const KEY: &str = "M13.7 3.3a1 1 0 0 1 1.4 0l.9.9 1.6-1.6a1 1 0 0 1 1.4 1.4l-1.6 1.6 1 1a1 1 0 0 1-1.4 1.4l-1-1-1.2 1.2.6.6a1 1 0 0 1-1.4 1.4l-.6-.6-2.7 2.7a5 5 0 1 1-1.4-1.4zM6.5 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
 
@@ -115,8 +114,8 @@ impl Compact for CodeCompact {
 
         let th = ui.theme;
         let b = r.left_center(46.0, 30.0);
-        ui.circle(b.cx(), b.cy(), 15.0, hex(0x19263E));
-        ui.svg(KEY, 20.0, b.center(17.0, 17.0), Color::from_oklch(0.84, 0.06, th.accent.to_oklch().2));
+        ui.circle(b.cx(), b.cy(), 15.0, th.track);
+        ui.svg(KEY, 20.0, b.center(17.0, 17.0), th.text);
 
         let shift = 28.0 * ui.toggle_t("badge", s.island_badge);
         let text = r.inset_xy(53.0, 0.0);
@@ -195,7 +194,7 @@ impl NoteCompact {
         ui.circle(c.cx(), c.cy(), 14.0, Color::from_oklch(0.29, 0.003, 0.0));
         match &n.icon {
             Some(i) => ui.image_fit(i, c.center(17.0, 17.0), 1.0),
-            None => ui.svg(BELL, 24.0, c.center(16.5, 16.5), white(0.72)),
+            None => ui.symbol(c, icons::BELL, 16.0, 1.0),
         }
         let f = fit(ui, n, r.w, end);
         let (title, body) = parts(n);
@@ -306,7 +305,7 @@ impl Compact for NoteCompact {
     }
     fn badge(&mut self, ui: &mut Ui, r: Rect, _s: &State) -> bool {
         ui.circle(r.cx(), r.cy(), 12.0, Color::from_oklch(0.29, 0.003, 0.0));
-        ui.svg(BELL, 24.0, r.center(14.0, 14.0), white(0.72));
+        ui.symbol(r, icons::BELL, 13.0, 1.0);
         true
     }
 }
@@ -383,7 +382,7 @@ fn draw_head(ui: &mut Ui, card: Rect, n: &Note, dim: f32) -> f32 {
     let icon = r.cut_left(18.0).left_center(16.0, 16.0);
     match &n.icon {
         Some(i) => ui.image_fit(i, icon, dim),
-        None => ui.svg(BELL, 24.0, icon.center(15.0, 15.0), c),
+        None => ui.icon(icon, icons::BELL, 14.0, c),
     }
     r.cut_left(8.0);
     r.x + ui.text(Rect { w: r.w - 70.0, ..r }, &n.app, T::new(13.0).semibold().color(c))
@@ -677,7 +676,7 @@ impl View for NotificationsView {
         }
         let empty = ui.toggle_t("empty", s.notes.items.is_empty());
         if empty > 0.0 {
-            ui.svg(BELL, 24.0, rect(r.x, r.y, r.w, 140.0).center(30.0, 30.0), th.faint.fade(empty * 0.8));
+            ui.icon(rect(r.x, r.y, r.w, 140.0), icons::BELL, 28.0, th.faint.fade(empty * 0.8));
         }
         let groups = self.groups(ui, s);
         self.keys(ui, &groups, r.h, s);

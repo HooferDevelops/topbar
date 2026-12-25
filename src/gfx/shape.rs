@@ -1,6 +1,6 @@
 //! SDF pass that draws every pill/panel background, with liquid merging, glow, shadow and glass.
 use super::backdrop::Backdrop;
-use crate::ui::{Color, Rect};
+use crate::ui::{Color, Rect, lerp};
 use anyhow::{Result, anyhow};
 use windows::Win32::Graphics::Direct3D::Fxc::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -64,7 +64,8 @@ pub struct Glass<'a> {
     pub lift: f32,
 }
 
-const CB_FLOATS: usize = 20 + MAX_SHAPES * 24;
+const STRIDE: usize = 7;
+type Constants = [[f32; 4]; 5 + MAX_SHAPES * STRIDE];
 
 pub(super) fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     unsafe {
@@ -89,7 +90,7 @@ impl ShapePass {
             dev.CreateVertexShader(&v, None, Some(&mut vs))?;
             dev.CreatePixelShader(&p, None, Some(&mut ps))?;
             dev.CreateBuffer(
-                &D3D11_BUFFER_DESC { ByteWidth: (CB_FLOATS * 4) as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() },
+                &D3D11_BUFFER_DESC { ByteWidth: size_of::<Constants>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() },
                 None,
                 Some(&mut cb),
             )?;
@@ -120,30 +121,39 @@ impl ShapePass {
         if shapes.is_empty() {
             return;
         }
-        let mut f = Vec::<f32>::with_capacity(CB_FLOATS);
+        let mut f: Constants = [[0.0; 4]; 5 + MAX_SHAPES * STRIDE];
         let mut b = Rect::default();
-        for s in shapes {
-            let pad = if s.shadow > 0.0 || glass.is_some() { 64.0 } else { 4.0 };
-            b = b.union(&s.rect.inset(-pad));
+        let on = glass.as_ref().map_or(0.0, |g| g.on);
+        let mut others_bottom = 0.0f32;
+        for (i, s) in shapes.iter().enumerate() {
+            let r = s.rect;
+            let depth = r.w.min(r.h) * 0.5;
+            let t = ((depth - 24.0) / 86.0).clamp(0.0, 1.0);
+            let wide = lerp(26.0, lerp(18.0, 40.0, t * t * (3.0 - 2.0 * t)), on);
+            let strength = lerp(s.shadow, (s.shadow * 0.7).max(0.11), on);
+            // Beyond 1.6 widths, even the offset shadow rounds to transparent in BGRA8.
+            let pad = (if strength > 0.0 { wide * 1.6 } else { 4.0 }).max(s.merge + 2.0);
+            b = b.union(&r.inset(-pad));
+            if i != 0 {
+                others_bottom = others_bottom.max((r.bottom() + pad) * scale);
+            }
+            let j = 5 + i * STRIDE;
+            f[j] = [r.x * scale, r.y * scale, r.w * scale, r.h * scale];
+            f[j + 1] = [s.radius * scale, s.merge * scale, strength, s.opacity];
+            f[j + 2] = [s.top.r, s.top.g, s.top.b, s.top.a];
+            f[j + 3] = [s.bottom.r, s.bottom.g, s.bottom.b, s.bottom.a];
+            f[j + 4] = [s.glow.r, s.glow.g, s.glow.b, s.glow.a];
+            f[j + 5] = [s.glow_at.0, s.glow_at.1, s.glow_radius * scale, s.border];
+            f[j + 6] = [wide * scale, pad * scale, depth * scale, 0.0];
         }
         let (w, h) = (size.0 as f32, size.1 as f32);
-        f.extend([w, h, shapes.len() as f32, scale]);
-        f.extend([(b.x * scale).max(0.0), (b.y * scale).max(0.0), (b.right() * scale).min(w), (b.bottom() * scale).min(h)]);
-        f.extend([edge.0 * scale, edge.1 * scale, 0.0, 0.0]);
-        f.extend(glass.as_ref().map_or([0.0; 4], |g| [g.on, g.tint, g.lift, 0.0]));
-        f.extend(glass.as_ref().map_or([0.0; 4], |g| [1.0 / g.back.size.0 as f32, 1.0 / g.back.size.1 as f32, 0.0, 0.0]));
-        for s in shapes {
-            let r = s.rect;
-            f.extend([r.x * scale, r.y * scale, r.w * scale, r.h * scale]);
-            f.extend([s.radius * scale, s.merge * scale, s.shadow, s.opacity]);
-            f.extend([s.top.r, s.top.g, s.top.b, s.top.a]);
-            f.extend([s.bottom.r, s.bottom.g, s.bottom.b, s.bottom.a]);
-            f.extend([s.glow.r, s.glow.g, s.glow.b, s.glow.a]);
-            f.extend([s.glow_at.0, s.glow_at.1, s.glow_radius * scale, s.border]);
-        }
-        f.resize(CB_FLOATS, 0.0);
+        f[0] = [w, h, shapes.len() as f32, scale];
+        f[1] = [(b.x * scale).max(0.0), (b.y * scale).max(0.0), (b.right() * scale).min(w), (b.bottom() * scale).min(h)];
+        f[2] = [edge.0 * scale, edge.1 * scale, others_bottom, 0.0];
         if let Some(g) = &glass {
-            g.back.prepare(ctx, (b.bottom() * scale).clamp(0.0, h) as u32);
+            f[3] = [g.on, g.tint, g.lift, 0.0];
+            f[4] = [1.0 / g.back.size.0 as f32, 1.0 / g.back.size.1 as f32, 0.0, 0.0];
+            g.back.prepare(ctx, [f[1][0] as u32, f[1][2].ceil() as u32, f[1][3].ceil() as u32]);
         }
         unsafe {
             ctx.UpdateSubresource(&self.cb, 0, None, f.as_ptr() as _, 0, 0);

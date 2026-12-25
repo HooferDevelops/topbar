@@ -8,6 +8,7 @@ pub mod focus;
 pub mod github;
 pub mod layouts;
 pub mod media;
+pub mod mods;
 pub mod network;
 pub mod notifications;
 pub mod search;
@@ -16,11 +17,13 @@ pub mod system;
 pub mod timer;
 pub mod todo;
 pub mod tray;
+pub mod update;
 pub mod user;
 pub mod wallpaper;
 pub mod weather;
 
 pub fn start_all() {
+    mods::start();
     user::start();
     wallpaper::start();
     system::start();

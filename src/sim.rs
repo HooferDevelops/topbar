@@ -4,6 +4,8 @@
 //! Commands are separated by `;` or newlines; `@file` reads them from a file.
 //!
 //!   size 1920 1080 | scale 1.5 | bg image.png      (first, before anything else)
+//!   mod FILE.json                                 add a local widget to the preview
+//!   plugin FILE.dll                               run a trusted native widget in the preview
 //!   live                                            real services instead of sample data
 //!   wait SECS | rest SECS                         (rest also reports what kept drawing during that time)
 //!   move X Y | leave | click X Y | rclick X Y | mclick X Y | dclick X Y
@@ -13,6 +15,7 @@
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
 //!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
 //!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
+//!   ai full|partial|estimate|desktop|signin          sample limits and Claude connections
 //!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
 //!   style glass|solid | tint 0..1
 //!   tray COUNT                                      (keep that many sample tray icons)
@@ -136,6 +139,7 @@ pub fn run(script: &str) -> Result<()> {
     };
     let (mut size, mut scale, mut bg, mut live) = ((1920.0f32, 1080.0f32), 1.0f32, None, false);
     let mut cmds = vec![];
+    let mut widgets = mods::Catalog::new();
     for line in script.split([';', '\n']).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (c, a) = line.split_once(' ').unwrap_or((line, ""));
         let n: Vec<f32> = a.split_whitespace().filter_map(|x| x.parse().ok()).collect();
@@ -144,6 +148,14 @@ pub fn run(script: &str) -> Result<()> {
             "scale" => scale = n[0],
             "bg" => bg = Some(Image::open(a, 4096).with_context(|| format!("cannot read {a}"))?),
             "live" => live = true,
+            "plugin" => {
+                let (id, w) = mods::native::load(Path::new(a))?;
+                widgets.insert(id, w);
+            }
+            "mod" => {
+                let (id, w) = mods::load(Path::new(a))?;
+                widgets.insert(id, w);
+            }
             _ => cmds.push((c.to_string(), a.to_string(), n)),
         }
     }
@@ -153,6 +165,9 @@ pub fn run(script: &str) -> Result<()> {
         cfg.celsius = false;
         cfg.clocks = vec![crate::config::ClockCfg { label: "London".into(), zone: "Europe/London".into() }];
         cfg.github.user = "alex".into();
+        for (id, w) in &widgets {
+            mods::place(&mut cfg, id, w);
+        }
     }
     crate::config::set_for_sim(cfg.clone());
     let cfg = std::sync::Arc::new(cfg);
@@ -161,6 +176,8 @@ pub fn run(script: &str) -> Result<()> {
     let target = TextureTarget::new(&gfx, px)?;
     gfx.backdrop = Some(Backdrop::new(&gfx.d3d, px)?);
     let mut s = if live { State::empty(cfg) } else { State::demo(cfg) };
+    s.mod_list = widgets.iter().map(|(id, w)| (id.clone(), mods::info(w))).collect();
+    s.mods = widgets;
     s.screen.h = size.1;
     let rx = live.then(crate::bus::init);
     let mut sim = Sim { app: App::new(gfx, s), target, bg: bg.unwrap_or_else(default_bg), scale, live: rx, cfg: crate::config::get() };
@@ -273,6 +290,36 @@ pub fn run(script: &str) -> Result<()> {
                 sim.app.s.focus.session = on.then_some(session);
             }
             "cpu" => system::demo_step(&mut sim.app.s.sys, n[0]),
+            "ai" if !live => {
+                let mut data = ai::demo();
+                crate::config::update(|c| c.ai.claude_desktop = matches!(a.as_str(), "desktop" | "signin"));
+                if a == "desktop" {
+                    data.desktop = ai::Desktop::Updated(sim.app.s.now);
+                } else if matches!(a.as_str(), "partial" | "estimate" | "signin") {
+                    if a == "signin" {
+                        data.desktop = ai::Desktop::SignIn;
+                    }
+                    data.connection = ai::Connection::Custom(1);
+                    for tool in &mut data.tools {
+                        match tool.id {
+                            ai::ToolId::Claude => {
+                                tool.week = None;
+                                tool.week_resets = None;
+                                tool.has_session = a == "estimate";
+                                tool.estimated = tool.has_session;
+                                tool.session_tokens = 7400;
+                            }
+                            ai::ToolId::Codex => {
+                                tool.has_session = false;
+                                tool.session_resets = None;
+                            }
+                        }
+                    }
+                } else if a != "full" {
+                    bail!("ai full|partial|estimate|desktop|signin");
+                }
+                sim.app.s.ai = data;
+            }
             "battery" if a == "off" => sim.app.s.sys.battery = None,
             "drag" => {
                 use stash::StashKind::*;

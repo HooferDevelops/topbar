@@ -22,7 +22,16 @@ pub fn tidy(v: &mut Vec<String>) {
 pub fn store(left: Vec<String>, right: Vec<String>) {
     let c = config::get();
     if c.left != left || c.right != right {
-        config::update(|c| (c.left, c.right) = (left, right));
+        config::update(|c| {
+            let shown = |id: &String| left.contains(id) || right.contains(id);
+            c.hidden_mods.retain(|id| !shown(id));
+            for id in c.left.iter().chain(&c.right) {
+                if id.starts_with("mod.") && !shown(id) && !c.hidden_mods.contains(id) {
+                    c.hidden_mods.push(id.clone());
+                }
+            }
+            (c.left, c.right) = (left, right);
+        });
     }
 }
 pub fn remove(id: &str) {
@@ -42,8 +51,8 @@ pub fn add(id: &str) {
     store(c.left.clone(), right);
 }
 /// Pills on neither side, in the order of `IDS`.
-pub fn hidden(c: &config::Config) -> Vec<&'static str> {
-    super::IDS.iter().map(|i| i.0).filter(|i| !c.left.iter().chain(&c.right).any(|x| x == i)).collect()
+pub fn hidden<'a>(c: &config::Config, mods: &'a crate::services::mods::Catalog) -> Vec<&'a str> {
+    super::IDS.iter().map(|i| i.0).chain(mods.keys().map(String::as_str)).filter(|i| !c.left.iter().chain(&c.right).any(|x| x == i)).collect()
 }
 
 /// A pill being dragged along the bar.

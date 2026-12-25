@@ -42,7 +42,7 @@ impl Pill for GithubPill {
         let mut c = r;
         c.cut_left(11.5);
         let m = c.cut_left(16.0).center(16.0, 16.0);
-        mark(ui, m.inset(0.6 * q.press_t), th.accent);
+        mark(ui, m.inset(0.6 * q.press_t), th.text);
         c.cut_left(9.0);
         let n = s.github.today.to_string();
         let w = ui.text_w(&n, VAL);

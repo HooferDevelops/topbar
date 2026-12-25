@@ -30,6 +30,11 @@ pub fn run(rx: Receiver<AppCmd>) {
                     close(HWND(h as _));
                 }
             }
+            AppCmd::EndTask(tasks) => {
+                for task in tasks {
+                    task.end();
+                }
+            }
             AppCmd::Pin(id) => pins::pin(&id),
             AppCmd::Unpin(id) => pins::unpin(&id),
             AppCmd::Move(id, to) => pins::move_to(&id, to),

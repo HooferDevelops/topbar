@@ -234,8 +234,11 @@ mod hook {
                 let mut alone = ALONE.load(Ordering::Relaxed);
                 let open = step(&mut alone, vk, down, held, mods);
                 ALONE.store(alone, Ordering::Relaxed);
-                if open && launch(k) {
-                    return LRESULT(1);
+                if open {
+                    let h = HWND(TARGET.load(Ordering::Acquire) as _);
+                    if launch(h, k, |keys| unsafe { SendInput(keys, size_of::<INPUT>() as i32) }) {
+                        return LRESULT(1);
+                    }
                 }
             }
         }
@@ -244,21 +247,15 @@ mod hook {
 
     /// Replaces the release `k` with the dummy key followed by the same release, in that order.
     /// False if the original must go through.
-    fn launch(k: &KBDLLHOOKSTRUCT) -> bool {
-        let h = HWND(TARGET.load(Ordering::Acquire) as _);
-        // While a full-screen app hides the bar, the key opens Start as usual.
-        if !unsafe { IsWindowVisible(h) }.as_bool() {
-            return false;
-        }
+    pub(super) fn launch(h: HWND, k: &KBDLLHOOKSTRUCT, send: impl FnOnce(&[INPUT]) -> u32) -> bool {
         let key = |vk, scan, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, dwExtraInfo: TAG, time: 0 } } };
         let all =
             [key(DUMMY, 0, Default::default()), key(DUMMY, 0, KEYEVENTF_KEYUP), key(VIRTUAL_KEY(k.vkCode as u16), k.scanCode as u16, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
-        unsafe {
-            if SendInput(&all, size_of::<INPUT>() as i32) != all.len() as u32 {
-                return false;
-            }
-            let _ = PostMessageW(Some(h), WM_HOTKEY, WPARAM(WIN_KEY), LPARAM(0));
+        if send(&all) != all.len() as u32 {
+            return false;
         }
+        // The input window receives messages even while hidden. The request reveals it.
+        let _ = unsafe { PostMessageW(Some(h), WM_HOTKEY, WPARAM(WIN_KEY), LPARAM(0)) };
         true
     }
 }
@@ -280,6 +277,25 @@ mod tests {
         }
     }
     #[test]
+    fn win_key_posts_to_hidden_window() {
+        use windows::core::w;
+
+        let key = KBDLLHOOKSTRUCT { vkCode: VK_LWIN.0 as u32, ..Default::default() };
+        unsafe {
+            let h = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).expect("test window");
+            assert!(!IsWindowVisible(h).as_bool());
+            let mut msg = MSG::default();
+            assert!(!hook::launch(h, &key, |_| 0));
+            assert!(!PeekMessageW(&mut msg, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool());
+            assert!(hook::launch(h, &key, |keys| keys.len() as u32));
+            let posted = PeekMessageW(&mut msg, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool();
+            let _ = DestroyWindow(h);
+            assert!(posted);
+            assert_eq!(pressed(msg.wParam.0), Some(Request::Toggle(Panel::Launcher)));
+        }
+    }
+
+    #[test]
     fn lone_windows_key() {
         // (key, down, held, other modifiers) and whether the launcher opens at the end.
         let run = |ev: &[(VIRTUAL_KEY, bool, bool, bool)]| {
@@ -287,6 +303,7 @@ mod tests {
             ev.iter().fold(false, |_, e| hook::step(&mut alone, e.0, e.1, e.2, e.3))
         };
         assert!(run(&[(VK_LWIN, true, false, false), (VK_LWIN, false, false, false)]));
+        assert!(run(&[(VK_RWIN, true, false, false), (VK_RWIN, false, false, false)]));
         // Auto-repeat while held.
         assert!(run(&[(VK_LWIN, true, false, false), (VK_LWIN, true, true, false), (VK_LWIN, false, false, false)]));
         // Win+E, released in either order.

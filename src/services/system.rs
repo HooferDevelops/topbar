@@ -543,7 +543,7 @@ impl Procs {
             Some(path) => self.looks.entry(path.clone()).or_insert_with(|| (description(&path).unwrap_or(stem), exe_icon(&path))).clone(),
             None => (stem, None),
         };
-        let k = Known { name, icon, can_end: endable(p) };
+        let k = Known { name, icon, can_end: p.open_for_end().is_some() };
         self.seen.insert((p.pid, p.created), k.clone());
         k
     }
@@ -552,18 +552,12 @@ impl Procs {
         let Some(&created) = self.shown.get(&pid) else { return false };
         let v = snapshot(&mut self.buf);
         let Some(root) = v.iter().position(|p| p.pid == pid && p.created == created) else { return true };
-        if !endable(&v[root]) {
-            return false;
-        }
+        let Some(main) = v[root].open_for_end() else { return false };
         // Open everything first: a handle pins the process, so a reused pid cannot be hit.
-        let r = roots(&v);
-        let mut group: Vec<usize> = (0..v.len()).filter(|i| r[*i] == root).collect();
-        group.sort_by_key(|i| *i != root);
-        let open: Vec<Process> = group.into_iter().filter_map(|i| Process::open(&v[i], PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)).collect();
-        for p in &open {
-            if let Err(e) = unsafe { TerminateProcess(p.0, 1) } {
-                crate::log!("end process: {e}");
-            }
+        let children: Vec<Process> = roots(&v).into_iter().enumerate().filter(|&(i, r)| i != root && r == root).filter_map(|(i, _)| v[i].open_for_end()).collect();
+        main.end();
+        for p in children {
+            p.end();
         }
         true
     }
@@ -571,13 +565,9 @@ impl Procs {
 
 struct Process(HANDLE);
 impl Process {
-    /// None when access is denied or the pid now belongs to another process.
-    fn open(p: &Snap, access: PROCESS_ACCESS_RIGHTS) -> Option<Process> {
-        unsafe {
-            let h = Process(OpenProcess(access, false, p.pid).ok()?);
-            let (mut c, mut e, mut k, mut u) = Default::default();
-            GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u).ok()?;
-            (ft(c) == p.created).then_some(h)
+    fn end(self) {
+        if let Err(e) = unsafe { TerminateProcess(self.0, 1) } {
+            crate::log!("end process: {e}");
         }
     }
 }
@@ -590,7 +580,7 @@ impl Drop for Process {
 }
 
 /// Parts of the session that Windows or this bar cannot do without.
-const KEEP: [&str; 19] = [
+const KEEP: [&str; 20] = [
     "system",
     "registry",
     "secure system",
@@ -610,23 +600,58 @@ const KEEP: [&str; 19] = [
     "audiodg.exe",
     "logonui.exe",
     "explorer.exe",
+    "applicationframehost.exe",
 ];
 
-fn endable(p: &Snap) -> bool {
-    let me = std::process::id();
-    if p.pid == me || KEEP.contains(&p.name.to_lowercase().as_str()) {
-        return false;
+/// A process instance, even if its pid is reused while a menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Task {
+    pid: u32,
+    created: u64,
+}
+
+pub(super) fn process_created(h: HANDLE) -> Option<u64> {
+    let (mut c, mut e, mut k, mut u) = Default::default();
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) }.ok()?;
+    Some(ft(c))
+}
+
+impl Task {
+    pub(super) const DEMO: Self = Self { pid: 0, created: 0 };
+
+    pub(super) fn new(pid: u32, created: u64, name: &str) -> Option<Self> {
+        if pid == 0 || pid == std::process::id() || name.is_empty() || KEEP.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        Some(Self { pid, created })
     }
-    let session = |pid| {
-        let mut s = 0;
-        unsafe { ProcessIdToSessionId(pid, &mut s) }.ok().map(|_| s)
-    };
-    if session(p.pid).is_none() || session(p.pid) != session(me) {
-        return false;
+
+    fn open(self) -> Option<Process> {
+        let session = |pid| {
+            let mut s = 0;
+            unsafe { ProcessIdToSessionId(pid, &mut s) }.ok().map(|_| s)
+        };
+        let h = Process(unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, self.pid) }.ok()?);
+        if process_created(h.0)? != self.created || session(self.pid)? != session(std::process::id())? {
+            return None;
+        }
+        let mut critical = BOOL(1);
+        unsafe { IsProcessCritical(h.0, &mut critical) }.ok()?;
+        (!critical.as_bool()).then_some(h)
     }
-    let Some(h) = Process::open(p, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
-    let mut critical = BOOL(1);
-    unsafe { IsProcessCritical(h.0, &mut critical) }.is_ok() && !critical.as_bool()
+
+    pub(super) fn end(self) {
+        match self.open() {
+            Some(p) => p.end(),
+            None => crate::log!("end process: cannot end pid {}", self.pid),
+        }
+    }
+}
+
+impl Snap {
+    fn open_for_end(&self) -> Option<Process> {
+        Task::new(self.pid, self.created, &self.name)?.open()
+    }
 }
 
 fn image_path(pid: u32) -> Option<String> {
@@ -854,6 +879,15 @@ mod tests {
     }
 
     #[test]
+    fn end_task_excludes_session_processes_and_self() {
+        for name in ["", "Explorer.EXE", "ApplicationFrameHost.exe", "winlogon.exe"] {
+            assert!(Task::new(101, 1, name).is_none());
+        }
+        assert!(Task::new(0, 1, "app.exe").is_none());
+        assert!(Task::new(std::process::id(), 1, "app.exe").is_none());
+    }
+
+    #[test]
     fn groups_by_executable_tree() {
         let p = |pid, parent, created, name: &str| Snap { pid, parent, created, name: name.into(), ..Default::default() };
         let v = [
@@ -929,7 +963,8 @@ mod tests {
         let mut p = Procs::default();
         let v = snapshot(&mut p.buf);
         let me = v.iter().find(|s| s.pid == child.id()).unwrap().clone();
-        assert!(endable(&me));
+        assert!(me.open_for_end().is_some());
+        assert!(Task { pid: me.pid, created: me.created + 1 }.open().is_none(), "stale task");
         assert!(!p.end(me.pid), "only listed processes can be ended");
         p.shown.insert(me.pid, me.created + 1);
         assert!(p.end(me.pid) && child.try_wait().unwrap().is_none(), "a reused pid is left alone");
@@ -942,8 +977,8 @@ mod tests {
         assert!(!after.iter().any(|s| tree.contains(&s.pid)));
         // `ping` runs another executable, so it is not part of the group; stop it by id.
         for s in after.iter().filter(|s| tree.contains(&s.parent) && s.name.eq_ignore_ascii_case("ping.exe")) {
-            if let Some(h) = Process::open(s, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION) {
-                unsafe { TerminateProcess(h.0, 1) }.unwrap();
+            if let Some(h) = s.open_for_end() {
+                h.end();
             }
         }
     }

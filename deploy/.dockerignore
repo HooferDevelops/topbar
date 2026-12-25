@@ -1,0 +1,6 @@
+*
+!nginx.conf
+!public/
+public/*
+!public/latest.json
+!public/topbar.exe

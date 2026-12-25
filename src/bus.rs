@@ -24,12 +24,14 @@ pub fn set_window(h: HWND) {
 pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Box::new(f));
-        let h = HWND_WAKE.load(Ordering::Acquire);
-        if h != 0 {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_WAKE, WPARAM(0), LPARAM(0));
-            }
-        }
+        wake();
+    }
+}
+/// The capture worker can have a frame to copy without needing a repaint.
+pub fn wake() {
+    let h = HWND_WAKE.load(Ordering::Acquire);
+    if h != 0 {
+        let _ = unsafe { PostMessageW(Some(HWND(h as _)), WM_WAKE, WPARAM(0), LPARAM(0)) };
     }
 }
 

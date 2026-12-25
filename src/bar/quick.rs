@@ -59,7 +59,7 @@ impl Pill for QuickPill {
         } else {
             ui.spring("v", s.audio.volume, Spring::QUICK);
         }
-        for (id, on, glyph, c) in [("mic", s.audio.mic_muted, MIC_OFF, ui.theme.bad), ("dnd", s.notes.dnd, BELL_OFF, ui.theme.dim)] {
+        for (id, on, glyph, c) in [("mic", s.audio.mic_muted, MIC_OFF, ui.theme.text), ("dnd", s.notes.dnd, BELL_OFF, ui.theme.dim)] {
             let t = ui.toggle_t(id, on);
             if on {
                 r.cut_left(7.0);

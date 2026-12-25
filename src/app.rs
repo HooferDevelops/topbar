@@ -43,8 +43,7 @@ impl App {
             self.font = c.font.clone();
             self.ui.set_font(&self.font);
         }
-        let key = (self.s.wallpaper.color, c.accent.clone(), c.opacity);
-        if key == self.theme_key {
+        if self.s.wallpaper.color == self.theme_key.0 && c.accent == self.theme_key.1 && c.opacity == self.theme_key.2 {
             if let Some((a, b, t)) = &mut self.theme_fade {
                 *t += self.ui.dt / 0.7;
                 self.ui.theme = a.mix(b, anim::ease_in_out(*t));
@@ -55,6 +54,7 @@ impl App {
             }
             return;
         }
+        let key = (self.s.wallpaper.color, c.accent.clone(), c.opacity);
         let fixed = c.accent.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).map(hex);
         let seed = fixed.or(self.s.wallpaper.color);
         let new = seed.map_or_else(Theme::default, |k| Theme::from_seed(k, c.opacity));
@@ -70,12 +70,18 @@ impl App {
 
     /// Draws a frame. `bg` is only used by the simulator.
     pub fn frame(&mut self, sf: &Surface, scale: f32, dt: f32, bg: Option<&Image>) -> Result<Vec<Outside>> {
+        self.layout(sf.size.0, scale, dt);
+        self.paint(sf, bg)
+    }
+
+    /// Measure before sizing the window surface so even the first frame fits.
+    pub fn layout(&mut self, width: u32, scale: f32, dt: f32) {
         self.ui.begin_frame(dt);
         self.refresh_theme();
         let (ui, s) = (&mut self.ui, &mut self.s);
         s.time = ui.time;
         s.screen.scale = scale;
-        s.screen.w = sf.size.0 as f32 / scale;
+        s.screen.w = width as f32 / scale;
         crate::services::timer::tick(s);
         crate::services::focus::tick(s);
 
@@ -99,7 +105,11 @@ impl App {
         self.island.layout(ui, s, &mut self.shapes);
         ui.ambient = ui.input.mouse.is_none() && !self.island.moving();
         self.bar.layout(ui, s, self.island.target_w(), self.island.now_w(), &mut self.shapes);
+    }
 
+    pub fn paint(&mut self, sf: &Surface, bg: Option<&Image>) -> Result<Vec<Outside>> {
+        let (ui, s) = (&mut self.ui, &mut self.s);
+        let scale = s.screen.scale;
         unsafe { ui.imm.ClearRenderTargetView(&sf.rtv, &[0.0; 4]) };
         if let Some(bg) = bg {
             ui.begin(&sf.bmp, scale);
@@ -111,11 +121,16 @@ impl App {
                 b.touch();
             }
         }
-        let glass = s.cfg.style == Style::Glass && ui.backdrop.is_some();
+        // Draw immediately with the solid palette until a current picture is available.
+        let ready = ui.backdrop.as_ref().is_some_and(|b| b.ready());
+        let glass = s.cfg.style == Style::Glass && ready;
         let on = ui.spring("glass-style", glass as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
         let tint = ui.spring("glass-tint", s.cfg.tint, Spring::QUICK).clamp(0.0, 1.0);
-        let glass = ui.backdrop.as_ref().filter(|_| on > 0.0).map(|back| Glass { back, on, tint, lift: self.lift });
+        let glass = ui.backdrop.as_ref().filter(|_| ready && on > 0.0).map(|back| Glass { back, on, tint, lift: self.lift });
         ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade(), glass);
+        if !s.demo && bg.is_none() && s.cfg.style != Style::Glass && on == 0.0 {
+            ui.backdrop = None;
+        }
         ui.begin(&sf.bmp, scale);
         self.bar.paint(ui, s);
         self.island.paint(ui, s);

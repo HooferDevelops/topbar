@@ -11,6 +11,7 @@ pub mod ram;
 pub mod status;
 pub mod tray;
 pub mod wallpaper;
+pub(crate) mod widget;
 
 use crate::gfx::{Layer, Shape, T, icons};
 use crate::state::State;
@@ -51,6 +52,7 @@ fn make(id: &str) -> Option<Box<dyn Pill>> {
         "clocks" => Box::new(clocks::Clocks::default()),
         "tray" => Box::new(tray::TrayPill::default()),
         "quick" => Box::new(quick::QuickPill),
+        _ if id.starts_with("mod.") => Box::new(widget::WidgetPill::new(id)),
         _ => return None,
     })
 }
@@ -179,10 +181,10 @@ pub struct Bar {
 
 impl Bar {
     fn build(&mut self, s: &State) {
-        let key = (s.cfg.left.clone(), s.cfg.right.clone());
-        if self.built == key && self.started {
+        if self.started && self.built.0 == s.cfg.left && self.built.1 == s.cfg.right {
             return;
         }
+        let key = (s.cfg.left.clone(), s.cfg.right.clone());
         let mut old: Vec<Slot> = self.sides.iter_mut().flat_map(std::mem::take).chain(std::mem::take(&mut self.leaving)).collect();
         for (i, ids) in [&key.0, &key.1].into_iter().enumerate() {
             let mut group = false;
@@ -257,7 +259,7 @@ impl Bar {
             let mut group = false;
             for sl in side.iter_mut() {
                 let shown = sl.pill.visible(s);
-                let vis = shown || s.edit_bar;
+                let vis = shown || (s.edit_bar && !sl.id.starts_with("mod."));
                 group |= sl.new_group;
                 let w = if !shown && vis {
                     24.0 + ui.text_w(sl.name(), NAME)

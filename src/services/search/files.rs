@@ -21,15 +21,16 @@ const DBGUID_DEFAULT: GUID = GUID::from_u128(0xc8b521fb_5cf3_11ce_ade5_00aa00447
 
 /// Number of the newest query; work for older ones stops early.
 static NEWEST: AtomicU64 = AtomicU64::new(0);
-static TX: OnceLock<Sender<(u64, String)>> = OnceLock::new();
+type Query = (u64, Option<String>);
+static TX: OnceLock<Sender<Query>> = OnceLock::new();
 
 struct Running(ICommandText);
 // OLE DB commands may be cancelled from any thread.
 unsafe impl Send for Running {}
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
-/// Replaces the current query. An empty one only gets things ready.
-pub fn query(q: &str) {
+/// An empty query warms up the index. None cancels it when the launcher closes.
+pub fn query(q: Option<&str>) {
     let n = NEWEST.fetch_add(1, Ordering::AcqRel) + 1;
     if let Some(c) = &*RUNNING.lock().unwrap_or_else(|e| e.into_inner()) {
         unsafe {
@@ -37,7 +38,7 @@ pub fn query(q: &str) {
         }
     }
     if let Some(tx) = TX.get() {
-        let _ = tx.send((n, q.trim().to_string()));
+        let _ = tx.send((n, q.map(|s| s.trim().to_string())));
     }
 }
 fn stale(n: u64) -> bool {
@@ -512,22 +513,27 @@ fn has_preview(p: &str) -> bool {
 }
 
 pub fn start() {
-    let (tx, rx): (_, Receiver<(u64, String)>) = channel();
+    let (tx, rx): (_, Receiver<Query>) = channel();
     let _ = TX.set(tx);
     crate::services::spawn("files", move || {
-        let mut f = Files::new();
+        let mut files = None;
         while let Ok(mut m) = rx.recv() {
             // Only the newest query matters.
             while let Ok(later) = rx.try_recv() {
                 m = later;
             }
-            if stale(m.0) || !crate::config::get().launcher.files {
+            if stale(m.0) {
                 continue;
             }
-            match m.1.chars().count() {
+            let Some(q) = m.1.filter(|_| crate::config::get().launcher.files) else {
+                files = None;
+                continue;
+            };
+            let f = files.get_or_insert_with(Files::new);
+            match q.chars().count() {
                 0 => f.prepare(Some(m.0)),
-                1 if m.1 != "~" => {}
-                _ => f.answer(m.1, m.0),
+                1 if q != "~" => {}
+                _ => f.answer(q, m.0),
             }
         }
     });

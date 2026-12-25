@@ -11,6 +11,7 @@ mod units;
 mod usage;
 mod voice;
 
+pub use apps::ICON;
 pub use fuzzy::fold;
 
 use crate::bus::{self, Chan};
@@ -68,6 +69,7 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub enum SearchCmd {
     Query(String),
+    Closed,
     Run(Entry),
     RunAsAdmin(Entry),
     Reveal(Entry),
@@ -98,6 +100,9 @@ impl Power {
     }
     pub fn label(self) -> &'static str {
         Power::ALL.iter().find(|p| p.0 == self).map_or("", |p| p.1)
+    }
+    pub fn glyph(self) -> &'static str {
+        Power::ALL.iter().find(|p| p.0 == self).map_or("", |p| p.2)
     }
 }
 
@@ -147,7 +152,8 @@ pub fn start() {
     super::spawn("search", move || {
         for c in rx {
             match c {
-                SearchCmd::Query(q) => files::query(&q),
+                SearchCmd::Query(q) => files::query(Some(&q)),
+                SearchCmd::Closed => files::query(None),
                 SearchCmd::Run(e) => run(e, false),
                 SearchCmd::RunAsAdmin(e) => run(e, true),
                 SearchCmd::Reveal(e) => reveal(&e),
@@ -314,7 +320,7 @@ fn actions() -> impl Iterator<Item = (&'static str, &'static str, &'static str, 
         ("Focus", icons::MOON, "pomodoro session", Panel::Focus),
         ("Quick settings", icons::VOLUME, "volume brightness wifi", Panel::Quick),
         ("Wallpaper", icons::PICTURE, "background picture", Panel::Wallpaper),
-        ("System", icons::CHIP, "cpu memory ram disk usage", Panel::System),
+        ("System", icons::CPU, "cpu memory ram disk usage", Panel::System),
         ("Weather", icons::GLOBE, "forecast temperature rain", Panel::Weather),
         ("Clocks", icons::GLOBE, "world time zones", Panel::Clocks),
         ("Topbar settings", icons::SETTINGS, "preferences options bar", Panel::Settings),
@@ -330,7 +336,7 @@ pub fn instant(s: &State, query: &str) -> Vec<Entry> {
         return out;
     }
     if let Some(a) = calc::eval(q, s.now.date_naive(), !s.demo && day_first()) {
-        out.push(Entry { title: a.text, sub: a.note, kind: Kind::Calc, target: a.copy, ..Default::default() });
+        out.push(Entry { title: a.text, sub: a.note, glyph: icons::CALCULATOR, kind: Kind::Calc, target: a.copy, ..Default::default() });
     }
     if let Some(url) = address(q) {
         out.push(Entry { title: q.into(), glyph: icons::GLOBE, kind: Kind::Web, target: url, ..Default::default() });

@@ -2,6 +2,11 @@ use super::*;
 use crate::gfx::T;
 
 impl Ui {
+    /// A Fluent icon in the same white as the surrounding text.
+    pub fn symbol(&mut self, r: Rect, glyph: &str, size: f32, opacity: f32) {
+        self.gfx.icon(r, glyph, size, self.theme.text.fade(opacity));
+    }
+
     /// Static card background.
     pub fn card(&self, r: Rect) {
         self.fill(r, 12.0, self.theme.card);
@@ -100,12 +105,20 @@ impl Ui {
         let fresh = roll.frame + 2 < f;
         if fresh {
             roll.was.clear();
+            roll.moving = false;
         }
         if roll.now != s {
             let old = std::mem::replace(&mut roll.now, s.into());
             roll.was = if fresh { String::new() } else { old };
+            roll.moving = !fresh;
         }
         roll.frame = f;
+        if !roll.moving {
+            // Use one cached layout until the next change, including for tabular numbers.
+            let w = self.text_w(s, t);
+            self.text(rect(r.x + (r.w - w) * t.align.factor(), r.y, w + 4.0, r.h), s, T { align: crate::gfx::text::Align::Start, clip: true, ..t });
+            return w;
+        }
         let was = roll.was.clone();
 
         let st = T { align: crate::gfx::text::Align::Start, clip: true, ..t };
@@ -121,7 +134,7 @@ impl Ui {
             if ch.is_none() && gone.is_none() {
                 break;
             }
-            let from = if fresh { 1.0 } else { 0.0 };
+            let from = if gone == ch { 1.0 } else { 0.0 };
             let p = self.spring_from((id, i, ch), from, 1.0, Spring { response: 0.30 + i.min(8) as f32 * 0.05, damping: 0.9 });
             let k = p.clamp(0.0, 1.0);
             if let (Some(g), Some((_, ox))) = (gone, &mut old) {
@@ -152,6 +165,7 @@ impl Ui {
         }
         if !busy && let Some(r) = self.mem.rolls.get_mut(&id) {
             r.was.clear();
+            r.moving = false;
         }
         total
     }

@@ -1,10 +1,18 @@
 //! User settings, stored in ~/.topbar/config.toml. Edits made in the file are picked up live.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use toml_edit::{DocumentMut, Item, TableLike};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetPrefs {
+    pub disabled: bool,
+    pub values: BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -13,6 +21,9 @@ pub struct Config {
     pub left: Vec<String>,
     /// Pill ids right of the island, innermost first.
     pub right: Vec<String>,
+    /// Explicitly hidden widgets stay hidden across restarts.
+    pub hidden_mods: Vec<String>,
+    pub widgets: BTreeMap<String, WidgetPrefs>,
     pub font: String,
     /// Extra UI scale on top of the monitor's DPI.
     #[serde(serialize_with = "short")]
@@ -44,6 +55,7 @@ pub struct Config {
     /// Show other programs' notification-area icons.
     pub tray: bool,
     pub autostart: bool,
+    pub auto_update: bool,
     /// Open the launcher with the Windows key.
     pub win_key: bool,
     /// Launcher shortcut, e.g. "alt+space".
@@ -99,6 +111,8 @@ pub struct GithubCfg {
 #[serde(default)]
 pub struct AiCfg {
     pub claude: bool,
+    /// Ask the signed Claude runtime for plan limits, independently of the terminal status line.
+    pub claude_desktop: bool,
     pub codex: bool,
     /// Tokens per 5-hour window used to estimate Claude usage when no exact figure is available.
     pub claude_budget: u64,
@@ -156,6 +170,8 @@ impl Default for Config {
         Config {
             left: v("ram cpu ai | status"),
             right: v("apps | wallpaper github clocks | tray quick"),
+            hidden_mods: vec![],
+            widgets: BTreeMap::new(),
             font: String::new(),
             scale: 1.0,
             style: Style::Glass,
@@ -173,6 +189,7 @@ impl Default for Config {
             hide_in_fullscreen: true,
             tray: true,
             autostart: false,
+            auto_update: true,
             win_key: false,
             hotkey: "alt+space".into(),
             name: String::new(),
@@ -190,7 +207,7 @@ impl Default for Config {
 }
 impl Default for AiCfg {
     fn default() -> Self {
-        AiCfg { claude: true, codex: true, claude_budget: 0 }
+        AiCfg { claude: true, claude_desktop: false, codex: true, claude_budget: 0 }
     }
 }
 impl Default for NotificationsCfg {
@@ -409,7 +426,10 @@ fn merge(dst: &mut dyn TableLike, src: &dyn TableLike) {
             dst.insert(k, v.clone());
             continue;
         };
-        if let (Some(d), Some(v)) = (d.as_table_like_mut(), v.as_table_like()) {
+        // The set of plugin keys is dynamic. A reset must remove old overrides.
+        if k == "widgets" {
+            *d = v.clone();
+        } else if let (Some(d), Some(v)) = (d.as_table_like_mut(), v.as_table_like()) {
             merge(d, v);
         } else if d.to_string().trim() != v.to_string().trim() {
             let decor = d.as_value().map(|v| v.decor().clone());
@@ -616,6 +636,23 @@ pub fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_preferences_can_be_saved_disabled_and_reset() {
+        let id = "mod.native.game_stats";
+        let mut c = Config::default();
+        let initial = render(None, &c, false).unwrap();
+        let prefs = c.widgets.entry(id.into()).or_default();
+        prefs.disabled = true;
+        prefs.values.insert("universe".into(), "42".into());
+        let disabled = render(Some(&initial), &c, false).unwrap();
+        assert_eq!(parse(&disabled, &Config::default()).0.widgets, c.widgets);
+        let prefs = c.widgets.get_mut(id).unwrap();
+        prefs.disabled = false;
+        prefs.values.clear();
+        let reset = render(Some(&disabled), &c, false).unwrap();
+        assert_eq!(parse(&reset, &Config::default()).0.widgets, c.widgets);
+    }
 
     fn sample() -> Config {
         let mut c = Config { name: "Ann".into(), opacity: 0.8, ..Default::default() };

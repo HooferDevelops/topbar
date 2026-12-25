@@ -1,6 +1,7 @@
 //! The taskbar: pinned apps and open windows.
 use crate::bus::Chan;
 use crate::gfx::Image;
+use crate::services::system::Task;
 use crate::state::State;
 use std::sync::atomic::AtomicBool;
 
@@ -32,7 +33,28 @@ pub struct Win {
     pub hwnd: isize,
     pub title: String,
     pub minimized: bool,
+    task: Option<Task>,
 }
+
+impl Win {
+    fn demo(hwnd: isize, title: String, minimized: bool) -> Self {
+        Self { hwnd, title, minimized, task: Some(Task::DEMO) }
+    }
+}
+
+impl AppItem {
+    /// Capture the owners of all windows when the menu opens, including those beyond the title list.
+    pub fn end_task(&self) -> Option<AppCmd> {
+        let mut tasks = Vec::new();
+        for task in self.windows.iter().filter_map(|w| w.task) {
+            if !tasks.contains(&task) {
+                tasks.push(task);
+            }
+        }
+        (!tasks.is_empty()).then_some(AppCmd::EndTask(tasks))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Apps {
     /// Pinned first in pin order, then running in open order.
@@ -48,6 +70,7 @@ pub enum AppCmd {
     Focus(isize),
     Close(isize),
     CloseAll(String),
+    EndTask(Vec<Task>),
     Pin(String),
     Unpin(String),
     /// Move an app to an index of `Apps::items`. Pinned and other apps stay in their own part.
@@ -93,7 +116,7 @@ pub fn demo() -> Apps {
             .iter()
             .map(|t| {
                 n += 1;
-                Win { hwnd: n, title: t.to_string(), minimized: false }
+                Win::demo(n, t.to_string(), false)
             })
             .collect(),
         focused: id == "spotify",
@@ -120,19 +143,13 @@ pub fn sim(s: &mut State, args: &str) {
         for i in items.len()..n {
             let c = crate::ui::Color::from_oklch(0.65, 0.15, i as f32 * 0.7);
             let icon = Some(demo_icon([c.r, c.g, c.b].map(|v| (v * 255.0) as u8)));
-            let w = Win { hwnd: 100 + i as isize, title: format!("Window {i}"), minimized: i % 3 == 0 };
+            let w = Win::demo(100 + i as isize, format!("Window {i}"), i % 3 == 0);
             items.push(AppItem { id: format!("app{i}"), name: format!("App {i}"), icon, windows: vec![w], ..Default::default() });
         }
         return;
     }
     if what == "add" {
-        items.push(AppItem {
-            id: id.into(),
-            name: id.into(),
-            icon: Some(demo_icon([230, 140, 60])),
-            windows: vec![Win { hwnd: 90, title: id.into(), minimized: false }],
-            ..Default::default()
-        });
+        items.push(AppItem { id: id.into(), name: id.into(), icon: Some(demo_icon([230, 140, 60])), windows: vec![Win::demo(90, id.into(), false)], ..Default::default() });
     }
     if what == "focus" {
         items.iter_mut().for_each(|a| a.focused = a.id == id);
@@ -141,7 +158,7 @@ pub fn sim(s: &mut State, args: &str) {
     match what {
         "flash" => items[i].flashing = true,
         "open" => {
-            let w = Win { hwnd: 200 + items[i].windows.len() as isize, title: items[i].name.clone(), minimized: false };
+            let w = Win::demo(200 + items[i].windows.len() as isize, items[i].name.clone(), false);
             items[i].windows.push(w);
         }
         "close" => {
@@ -153,5 +170,25 @@ pub fn sim(s: &mut State, args: &str) {
         }
         "unpin" => items[i].pinned = false,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_task_captures_each_window_owner_once() {
+        let mut app = AppItem { pinned: true, ..Default::default() };
+        assert!(app.end_task().is_none());
+        app.windows.push(Win::default());
+        assert!(app.end_task().is_none());
+
+        let a = Task::new(101, 1, "app.exe").expect("first owner");
+        let b = Task::new(103, 2, "app.exe").expect("second owner");
+        app.windows.extend((1..=10).map(|hwnd| Win { hwnd, task: Some(a), ..Default::default() }));
+        app.windows.push(Win { hwnd: 11, task: Some(b), minimized: true, ..Default::default() });
+        let Some(AppCmd::EndTask(tasks)) = app.end_task() else { panic!("missing End task") };
+        assert_eq!(tasks, [a, b]);
     }
 }

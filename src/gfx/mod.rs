@@ -134,9 +134,13 @@ impl Gfx {
                 }
             }
             let d3d: ID3D11Device = dev.ok_or_else(|| anyhow::anyhow!("no D3D11 device"))?;
+            // Desktop duplication can use the immediate context internally on the capture thread.
+            let imm = imm.ok_or_else(|| anyhow::anyhow!("no immediate context"))?;
+            let _ = imm.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
             let dxgi: IDXGIDevice1 = d3d.cast()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d = factory.CreateDevice(&dxgi)?;
+            d2d.SetMaximumTextureMemory(16 * 1024 * 1024);
             let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let brush = dc.CreateSolidColorBrush(&cf(Color::rgb(1.0, 1.0, 1.0)), None)?;
             let round = factory.CreateStrokeStyle(
@@ -155,7 +159,7 @@ impl Gfx {
                 shapes: shape::ShapePass::new(&d3d)?,
                 backdrop: None,
                 text: text::TextCache::new(&dw, font)?,
-                imm: imm.unwrap(),
+                imm,
                 d3d,
                 dxgi,
                 factory,
@@ -218,12 +222,27 @@ impl Gfx {
         };
         let f = self.frame;
         if f % 240 == 0 {
-            self.images.retain(|_, c| c.used + 1200 > f);
+            self.images.retain(|_, c| c.used + 240 > f);
             self.gradients.borrow_mut().retain(|_, c| c.used + 240 > f);
             self.sprites.retain(|_, c| c.used + 240 > f);
             self.text.trim();
         }
         Ok(r?)
+    }
+
+    /// Drop panel caches and driver scratch resources while the window is hidden.
+    pub fn suspend(&mut self) {
+        self.pool.clear();
+        self.images.retain(|_, c| c.used == self.frame);
+        self.sprites.retain(|_, c| c.used == self.frame);
+        self.gradients.borrow_mut().retain(|_, c| c.used == self.frame);
+        self.text.trim();
+        unsafe {
+            self.d2d.ClearResources(0);
+            if let Ok(device) = self.dxgi.cast::<IDXGIDevice3>() {
+                device.Trim();
+            }
+        }
     }
 
     // ---- transforms & layers ----
@@ -403,6 +422,10 @@ impl Gfx {
     }
     /// `start` and `frac` are fractions of a turn, clockwise from 12 o'clock.
     pub fn arc_from(&self, cx: f32, cy: f32, r: f32, width: f32, start: f32, frac: f32, c: Color) {
+        self.arc_segment(cx, cy, r, width, start, frac, c, true);
+    }
+    /// Flat ends allow narrow gaps between adjacent segments, even on thick rings.
+    pub fn arc_segment(&self, cx: f32, cy: f32, r: f32, width: f32, start: f32, frac: f32, c: Color, rounded: bool) {
         let frac = frac.clamp(0.0, 1.0);
         if frac <= 0.001 {
             return;
@@ -427,7 +450,7 @@ impl Gfx {
             });
             s.EndFigure(D2D1_FIGURE_END_OPEN);
             if s.Close().is_ok() {
-                self.dc().DrawGeometry(&g, self.solid(c), width, &self.round);
+                self.dc().DrawGeometry(&g, self.solid(c), width, rounded.then_some(&*self.round));
             }
         }
     }

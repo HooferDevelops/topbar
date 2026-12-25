@@ -33,6 +33,32 @@ const WIND: &str = "M1.500 6H9.500A2.200 2.200 0 1 0 7.300 3.800M1.500 9H12.300A
 const FEELS: &str = "M6 9.200V3.300a2 2 0 0 1 4 0V9.200a3.300 3.300 0 1 1-4 0zM8 6V11.500";
 const SUN: &str = "M1.500 12.500H14.500M4.200 12.500a3.800 3.800 0 0 1 7.600 0M8 6V3.500M3.300 7.800L2 6.500M12.700 7.800L14 6.500";
 
+/// WMO conditions, with the same stroke weight as the other status glyphs.
+pub fn icon(ui: &mut Ui, r: Rect, code: u8, day: bool) {
+    let ink = ui.theme.text;
+    let size = r.w.min(r.h);
+    match code {
+        0 | 1 => ui.icon(r, if day { icons::BRIGHTNESS } else { icons::MOON }, size, ink),
+        2 => {
+            let sky = if day { "M5 12A4.5 4.5 0 1 1 12 6M8 1V2M1 8H2M3 3L4 4M13 3L12 4" } else { "M6 13A6 6 0 0 1 7 2A6 6 0 0 0 11 7" };
+            ui.svg_stroke(sky, 24.0, r, 1.6, ink);
+            ui.svg_stroke("M9 20a4 4 0 0 1 0-8a5 5 0 0 1 9.6.7A3.7 3.7 0 0 1 18 20Z", 24.0, r, 1.6, ink);
+        }
+        45 | 48 => ui.svg_stroke("M3 7H16M8 12H21M3 17H16", 24.0, r, 1.8, ink),
+        51..=67 | 71..=77 | 80..=82 | 85 | 86 | 95..=99 => {
+            ui.svg_stroke("M6 14a4 4 0 0 1 0-8a6 6 0 0 1 11.5.5A3.8 3.8 0 0 1 18 14Z", 24.0, r, 1.6, ink);
+            let fall = match code {
+                51..=57 => "M9 17L8.5 18M15 18L14.5 19",
+                71..=77 | 85 | 86 => "M6 18v.4M18 18v.4M12 17v5M9.8 18.2l4.4 2.6M9.8 20.8l4.4-2.6",
+                95..=99 => "M13 16L10 19H14L11 22",
+                _ => "M8 17L6.5 20M13 17L10.5 22M18 17L16.5 20",
+            };
+            ui.svg_stroke(fall, 24.0, r, 1.7, ink);
+        }
+        _ => ui.icon(r, icons::CLOUD, size, ink),
+    }
+}
+
 fn content_h(w: &Weather) -> f32 {
     if !w.ready {
         return 112.0;
@@ -74,7 +100,7 @@ fn now(ui: &mut Ui, r: Rect, s: &State) {
     let w = &s.weather;
     let mut q = r;
     let e = q.cut_left(72.0);
-    ui.text(e.offset(-3.0, 0.0), weather::emoji(w.code, w.is_day), T::new(54.0).center());
+    icon(ui, e.center(54.0, 54.0), w.code, w.is_day);
     q.cut_left(12.0);
     let t = s.temp(w.temp_c);
     let big = T::new(44.0).semibold().tabular();
@@ -148,7 +174,7 @@ fn hours(ui: &mut Ui, r: Rect, s: &State) {
         let label = if first { "Now".to_string() } else { hour_label(s, h[i].hour) };
         let style = if first { SMALL.semibold().color(th.text) } else { SMALL };
         ui.text(c(8.0, 16.0), &label, T { color: style.color.fade(1.0 - on), ..style }.center());
-        ui.text(c(26.0, 22.0), weather::emoji(h[i].code, h[i].is_day), T::new(16.0).center());
+        icon(ui, c(26.0, 22.0).center(17.0, 17.0), h[i].code, h[i].is_day);
         let near = hot.is_some_and(|k| k.abs_diff(i) < 2);
         let k = 1.0 - ui.toggle_t(("temp", i), near);
         let t = rect(x(i) - 24.0, y(i) - 21.0, 48.0, 16.0);
@@ -173,7 +199,7 @@ fn hours(ui: &mut Ui, r: Rect, s: &State) {
         t.cut_left(ui.text(t, &a, SMALL.color(th.dim.fade(on))) + 7.0);
         t.cut_left(ui.text(t, &b, VAL.color(th.text.fade(on))) + 9.0);
         let i = t.cut_left(14.0).left_center(11.0, 11.0);
-        ui.svg(DROP, 16.0, i, RAIN.fade(on));
+        ui.svg(DROP, 16.0, i, th.text.fade(on));
         ui.text(t, &c, VAL.color(th.text.fade(on)));
     }
 }
@@ -190,7 +216,7 @@ fn days(ui: &mut Ui, r: Rect, s: &State) {
         let mut q = row;
         let name = if i == 0 { "Today".to_string() } else { d.date.format("%a").to_string() };
         ui.text(q.cut_left(50.0), &name, T::new(13.0).semibold());
-        ui.text(q.cut_left(26.0), weather::emoji(d.code, true), T::new(16.0).center());
+        icon(ui, q.cut_left(26.0).center(17.0, 17.0), d.code, true);
         let c = q.cut_left(46.0);
         if d.rain >= 0.1 {
             ui.text(c, &format!("{:.0}%", d.rain * 100.0), T::new(12.0).semibold().tabular().color(RAIN).right());

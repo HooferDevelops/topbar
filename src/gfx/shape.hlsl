@@ -7,11 +7,12 @@ struct Shape {
     float4 bot;    // rgba
     float4 glow;   // rgb + strength
     float4 glowp;  // centre x,y (0..1 of rect), radius (px), border alpha
+    float4 sizes;  // shadow width, padded reach, half the short side (px), 0
 };
 cbuffer C : register(b0) {
     float4 view;   // w h count scale
     float4 bounds; // x0 y0 x1 y1 (px)
-    float4 edge;   // left fade px, right fade px, 0, 0
+    float4 edge;   // left/right fade, bottom excluding island (px), 0
     float4 glass;  // amount, tint, px drawn below the place on screen, 0
     float4 texel;  // of the screen
     Shape s[40];
@@ -42,6 +43,11 @@ float3 sd(float2 p, float4 r, float rad) {
     float2 q = abs(c) - h + wide;
     if (q.x <= 0 || q.y <= 0) return float3(max(q.x, q.y) - wide, (q.x > q.y ? float2(1, 0) : float2(0, 1)) * side);
     float2 o = max(q, 1e-3);
+    // A pill has circular ends. Its distance and normal need no powers.
+    [branch] if (wide == rad) {
+        float len = length(o);
+        return float3(len - rad, (o / len) * side);
+    }
     float m = max(o.x, o.y);
     float2 w = pow(o / m, e);
     float2 g = w / o;
@@ -60,9 +66,6 @@ float3 fill(float2 p, Shape a, out float alpha) {
     alpha = lerp(c.a, 1, glass.x) * a.p.w;
     return c.rgb;
 }
-
-// Half the short side; tells pills from panels.
-float depth(Shape a) { return min(a.rect.z, a.rect.w) * 0.5; }
 
 // The screen, with a blur of 0 (sharp) to 3.
 float3 behind(float2 px, float blur) {
@@ -90,14 +93,18 @@ float3 refract_(float2 p, float d, float2 n, float half_, float3 colour) {
     float big = smoothstep(24 * sc, 110 * sc, half_);
     float rim = min(half_, lerp(15, 44, big) * sc);
     float x = saturate(-d / rim);
-    float off = bend(x, rim, lerp(20, 64, big) * sc) * (x < 1);
     float2 at = p - float2(0, glass.z);
     float blur = lerp(1.6, 3, big);
     blur = lerp(blur, lerp(0.8, 1.6, big), smoothstep(0, 1, 1 - x));
     float3 c;
-    c.r = behind(at - n * off * 0.94, blur).r;
-    c.g = behind(at - n * off, blur).g;
-    c.b = behind(at - n * off * 1.06, blur).b;
+    [branch] if (x >= 1) {
+        c = behind(at, blur);
+    } else {
+        float off = bend(x, rim, lerp(20, 64, big) * sc);
+        c.r = behind(at - n * off * 0.94, blur).r;
+        c.g = behind(at - n * off, blur).g;
+        c.b = behind(at - n * off * 1.06, blur).b;
+    }
     float3 w = float3(0.2126, 0.7152, 0.0722);
     float light = dot(haze.SampleLevel(smp, at * texel.xy, 0).rgb, w);
     c = max(lerp(dot(c, w), c, 1.35), 0) * lerp(1.25, 1, saturate(light * 2));
@@ -120,7 +127,12 @@ float3 refract_(float2 p, float d, float2 n, float half_, float3 colour) {
 float4 ps(float4 pos : SV_Position) : SV_Target {
     float2 p = pos.xy;
     int n = (int)view.z;
-    float sc = view.w;
+    // Below the pills only the island can contribute. Skip the empty sides of tall panels.
+    [branch] if (p.y > edge.z) {
+        float4 r = s[0].rect;
+        if (p.x < r.x - s[0].sizes.y || p.x > r.x + r.z + s[0].sizes.y) return 0;
+        n = 1;
+    }
     float shadow = 0;
     float3 d = float3(1e6, 0, 0);
     float3 col = 0;
@@ -135,23 +147,24 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     if (n > 0) {
         d0 = sd(p, s[0].rect, s[0].p.x);
         c0 = fill(p, s[0], a0);
-        h0 = depth(s[0]);
+        h0 = s[0].sizes.z;
         d = d0; col = c0; alpha = a0; border = s[0].glowp.w; half_ = h0;
     }
     [loop] for (int i = 0; i < n; i++) {
         Shape a = s[i];
-        float strong = lerp(a.p.z, max(a.p.z * 0.7, 0.11), glass.x);
-        if (strong > 0) {
-            float wide = lerp(26, lerp(18, 40, smoothstep(24 * sc, 110 * sc, depth(a))), glass.x);
-            float2 q = p - float2(0, wide * 0.23 * sc);
-            float ds = max(sd(q, a.rect, a.p.x).x, 0) / (wide * sc);
-            shadow = max(shadow, strong * a.p.w * exp(-ds * ds * 3.2));
+        // Outside the shadow and merge range this shape cannot affect the pixel.
+        float2 outside = abs(p - a.rect.xy - a.rect.zw * 0.5) - a.rect.zw * 0.5;
+        [branch] if (max(outside.x, outside.y) > a.sizes.y) continue;
+        if (a.p.z > 0) {
+            float2 q = p - float2(0, a.sizes.x * 0.23);
+            float ds = max(sd(q, a.rect, a.p.x).x, 0) / a.sizes.x;
+            shadow = max(shadow, a.p.z * a.p.w * exp(-ds * ds * 3.2));
         }
         if (i == 0 || a.p.w <= 0.001) continue;
         float ai;
         float3 di = sd(p, a.rect, a.p.x);
         float3 ci = fill(p, a, ai);
-        float hi = depth(a);
+        float hi = a.sizes.z;
         float k = a.p.y;
         if (k > 0) {
             float h = saturate(0.5 + 0.5 * (d0.x - di.x) / k);

@@ -1,5 +1,5 @@
 use super::View;
-use crate::bar::{cpu, ram, status};
+use crate::bar::{cpu, status};
 use crate::gfx::{T, icons};
 use crate::services::system::{self, DETAIL, HISTORY, Proc, STEP, SysCmd};
 use crate::state::State;
@@ -35,7 +35,6 @@ const AGO: T = T::new(11.0).medium().tabular();
 
 const DISK_ICON: &str = "\u{EDA2}";
 const UPTIME: &str = "\u{E823}";
-const GPU: Color = hex(0x3FBF8F);
 
 fn disk_rows(s: &State) -> usize {
     s.sys.disks.len().min(8).div_ceil(2)
@@ -138,7 +137,7 @@ fn ago(back: usize) -> String {
 struct Card<'a> {
     id: &'a str,
     name: &'a str,
-    icon: fn(&mut Ui, Rect),
+    icon: &'static str,
     vals: &'a [f32],
     tick: u32,
     extra: String,
@@ -151,7 +150,7 @@ fn percent_card(ui: &mut Ui, r: Rect, c: Card) {
         let color = ui.theme.accent;
         let back = graph(ui, r, &[Line { vals: c.vals, color, area: true }], c.tick);
         let mut h = rect(r.x + 12.0, r.y + 8.0, r.w - 24.0, 24.0);
-        (c.icon)(ui, h.cut_left(16.0).center(16.0, 16.0));
+        ui.symbol(h.cut_left(16.0), c.icon, 16.0, 1.0);
         h.cut_left(8.0);
         ui.text(h, c.name, NAME);
         let shown = |v: f32| format!("{:.0}%", v * 100.0);
@@ -167,16 +166,6 @@ fn percent_card(ui: &mut Ui, r: Rect, c: Card) {
         let faded = ui.theme.dim.fade(1.0 - ui.toggle_t("scrubbing", back.is_some()));
         ui.rolling_text("extra", h, &c.extra, SUB.color(faded).right());
     });
-}
-
-fn gpu_icon(ui: &mut Ui, r: Rect) {
-    ui.fill(rect(r.x + 1.0, r.y + 3.0, 14.0, 9.0), 2.0, GPU);
-    ui.fill(rect(r.x + 1.0, r.y + 2.0, 1.6, 13.0), 0.6, GPU.mix(white(1.0), 0.35));
-    ui.fill(rect(r.x + 5.0, r.y + 12.0, 7.0, 1.8), 0.4, GPU.mix(white(1.0), 0.35));
-    for x in [6.2, 11.2] {
-        ui.circle(r.x + x, r.y + 7.5, 2.4, hex(0x0F4632));
-        ui.circle(r.x + x, r.y + 7.5, 0.9, hex(0x9BE8CB));
-    }
 }
 
 fn network_card(ui: &mut Ui, r: Rect, s: &State) {
@@ -205,11 +194,11 @@ fn network_card(ui: &mut Ui, r: Rect, s: &State) {
                 ui.rolling_text(id, c2, &t, V);
             }
             let i = h.cut_right(16.0);
-            ui.icon(i.offset(-1.0, 0.0), glyph, 10.0, c);
+            ui.icon(i.offset(-1.0, 0.0), glyph, 10.0, white(c.a));
             h.cut_right(7.0);
         }
         let i = h.cut_left(16.0).center(16.0, 16.0);
-        ui.icon(i, icons::GLOBE, 14.0, hex(0x5AB0FF));
+        ui.symbol(i, icons::GLOBE, 15.0, 1.0);
         h.cut_left(8.0);
         if h.w > 60.0 {
             ui.text(h, "Network", NAME);
@@ -284,7 +273,7 @@ impl SystemView {
                     Some(img) => ui.image_fit(img, i, 1.0),
                     None => {
                         ui.fill(i, 5.0, th.track);
-                        ui.icon(i, icons::APPS, 9.0, th.dim);
+                        ui.symbol(i, icons::APP, 11.0, 0.85);
                     }
                 }
                 q.cut_left(10.0);
@@ -441,9 +430,9 @@ impl View for SystemView {
             let vals = |h: &std::collections::VecDeque<f32>| h.iter().copied().collect::<Vec<_>>();
             let a = r.cut_top(GRAPH).cols(2, GAP);
             r.cut_top(GAP);
-            percent_card(ui, a[0], Card { id: "cpu", name: "CPU", icon: cpu::icon, vals: &vals(&s.sys.cpu_hist), tick: s.sys.tick, extra: String::new() });
+            percent_card(ui, a[0], Card { id: "cpu", name: "CPU", icon: icons::CPU, vals: &vals(&s.sys.cpu_hist), tick: s.sys.tick, extra: String::new() });
             let used = format!("{:.1} GB", s.sys.ram_used_gb);
-            percent_card(ui, a[1], Card { id: "ram", name: "RAM", icon: ram::icon, vals: &vals(&s.sys.ram_hist), tick: s.sys.tick, extra: used });
+            percent_card(ui, a[1], Card { id: "ram", name: "RAM", icon: icons::RAM, vals: &vals(&s.sys.ram_hist), tick: s.sys.tick, extra: used });
             let b = r.cut_top(GRAPH);
             r.cut_top(GAP);
             let c = b.cols(2, GAP);
@@ -452,7 +441,7 @@ impl View for SystemView {
             if t > 0.01 {
                 let g = c[0].offset((t - 1.0) * 24.0, 0.0);
                 ui.layer(crate::gfx::Layer { opacity: t.clamp(0.0, 1.0), ..Default::default() }, |ui| {
-                    percent_card(ui, g, Card { id: "gpu", name: "GPU", icon: gpu_icon, vals: &vals(&s.sys.gpu_hist), tick: s.sys.detail_tick, extra: String::new() });
+                    percent_card(ui, g, Card { id: "gpu", name: "GPU", icon: icons::DISPLAY, vals: &vals(&s.sys.gpu_hist), tick: s.sys.detail_tick, extra: String::new() });
                 });
             }
             network_card(ui, b.lerp(&c[1], t), s);

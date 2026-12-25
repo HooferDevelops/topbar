@@ -1,0 +1,14 @@
+services:
+  updates:
+    image: ${TOPBAR_IMAGE:?Set TOPBAR_IMAGE to a pinned image}
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    pids_limit: 32
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:${TOPBAR_PORT:-8787}:8080"

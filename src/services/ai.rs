@@ -1,7 +1,11 @@
-//! Usage limits of AI coding tools, read from local files only.
+//! Local AI usage logs and optional Claude plan sync.
 //!
-//! Both tools append JSON lines to session logs. Only the usage counters, rate limits, timestamps
-//! and message ids are read from them; nothing else is decoded or kept.
+//! Read usage, limits, model/plan names, timestamps and message ids from session logs.
+mod connection;
+mod desktop;
+pub use connection::Connection;
+pub use desktop::Desktop;
+
 use crate::bus::Chan;
 use crate::config;
 use chrono::{DateTime, Local, TimeZone, Utc};
@@ -20,17 +24,22 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ai {
     pub tools: Vec<Tool>,
+    pub connection: Connection,
+    pub desktop: Desktop,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub id: ToolId,
-    /// Current 5-hour window, 0..1. Meaningless unless `has_session`.
+    /// Last Claude model family or reported Codex plan.
+    pub tag: Option<&'static str>,
+    /// Current short window, 0..1. Meaningless unless `has_session`.
     pub session: f32,
+    pub session_minutes: Option<i64>,
     pub session_resets: Option<DateTime<Local>>,
     pub week: Option<f32>,
     pub week_resets: Option<DateTime<Local>>,
     pub tokens_today: u64,
-    /// The figure is estimated rather than reported by the tool.
+    /// Only the short window can be estimated from a local budget.
     pub estimated: bool,
     /// False when the plan has no 5-hour limit, or its fill level is unknown.
     pub has_session: bool,
@@ -58,9 +67,12 @@ impl Tool {
         }
         t
     }
-    /// The figure to show when there is room for one.
+    /// The pill, outer ring and remaining percentage all use the same window.
     pub fn main(&self) -> Option<f32> {
-        if self.has_session { Some(self.session) } else { self.week }
+        self.week.or(self.has_session.then_some(self.session))
+    }
+    pub fn main_estimated(&self) -> bool {
+        self.week.is_none() && self.estimated
     }
 }
 
@@ -75,6 +87,11 @@ impl Ai {
 pub enum AiCmd {
     /// Settings or the exact limits changed.
     Refresh,
+    /// None checks the current status line. Some changes it after confirmation.
+    StatusLine(Option<Connection>),
+    DesktopLogin,
+    DesktopRetry,
+    DesktopResult(Result<desktop::Report, Desktop>),
     Changed(PathBuf),
     /// Change events were lost, or a log folder appeared.
     Rescan,
@@ -85,7 +102,7 @@ pub static CMD: Chan<AiCmd> = Chan::new();
 const LIMITS: &str = "claude-limits.json";
 /// Enough for "today" on the longest day of the year.
 const KEEP_MIN: i64 = 26 * 60;
-const WINDOW_MIN: i64 = 5 * 60;
+pub const WINDOW_MIN: i64 = 5 * 60;
 
 pub fn start() {
     super::spawn("ai", run);
@@ -97,10 +114,16 @@ fn run() {
     watch(config::dir(), false, |p| (p.file_name()? == LIMITS).then_some(AiCmd::Refresh));
     let mut logs = [Log::new(ToolId::Claude), Log::new(ToolId::Codex)];
     let mut posted = Ai::default();
+    let mut connection = Connection::Unknown;
+    let mut desktop = desktop::Poll::default();
+    let (mut opened, mut login, mut retry) = (false, false, false);
     let mut rescan = true;
     let mut changed: HashSet<PathBuf> = HashSet::new();
     loop {
         let cfg = config::get().ai.clone();
+        let sync = cfg.claude && cfg.claude_desktop;
+        let next_sync = desktop.tick(sync, opened, login, retry);
+        (opened, login, retry) = (false, false, false);
         let wanted = |t: ToolId| if t == ToolId::Claude { cfg.claude } else { cfg.codex };
         for l in logs.iter_mut().filter(|l| wanted(l.id)) {
             if rescan || !l.ready {
@@ -116,9 +139,19 @@ fn run() {
         (rescan, changed) = (false, HashSet::new());
 
         let now = Local::now();
-        let exact = config::load_json::<Limits>(LIMITS);
-        let tools = logs.iter_mut().filter(|l| wanted(l.id) && l.installed);
-        let ai = Ai { tools: tools.map(|l| l.tool(now, &exact, cfg.claude_budget)).collect() };
+        let exact = if sync { Limits::default() } else { config::load_json::<Limits>(LIMITS) };
+        let reported = sync || exact.five_hour.iter().chain(&exact.seven_day).any(|l| l.resets_at > now.timestamp());
+        let tools = logs.iter_mut().filter(|l| wanted(l.id) && (l.installed || (l.id == ToolId::Claude && reported)));
+        let tools = tools
+            .map(|l| {
+                let mut t = l.tool(now, &exact, cfg.claude_budget);
+                if l.id == ToolId::Claude {
+                    desktop.apply(&mut t);
+                }
+                t
+            })
+            .collect();
+        let ai = Ai { tools, connection, desktop: desktop.state };
         if ai != posted {
             posted = ai.clone();
             crate::bus::post(move |s| s.ai = ai);
@@ -128,7 +161,7 @@ fn run() {
         let busy = logs.iter().any(|l| wanted(l.id) && !l.busy.is_empty());
         let midnight = (now.date_naive() + chrono::Days::new(1)).and_hms_opt(0, 0, 1).and_then(|t| t.and_local_timezone(Local).earliest());
         let day = midnight.and_then(|m| (m - now).to_std().ok()).unwrap_or(Duration::MAX);
-        let mut next = rx.recv_timeout(Duration::from_secs(if busy { 60 } else { 900 }).min(day)).ok();
+        let mut next = rx.recv_timeout(Duration::from_secs(if busy { 60 } else { 900 }).min(day).min(next_sync)).ok();
         if matches!(next, Some(AiCmd::Changed(_))) {
             std::thread::sleep(Duration::from_secs(3));
         }
@@ -136,6 +169,23 @@ fn run() {
             match c {
                 AiCmd::Changed(p) => drop(changed.insert(p)),
                 AiCmd::Rescan => rescan = true,
+                AiCmd::StatusLine(change) => {
+                    opened = true;
+                    connection = connection::update(change);
+                }
+                AiCmd::DesktopLogin => login = true,
+                AiCmd::DesktopRetry => retry = true,
+                AiCmd::DesktopResult(result) => {
+                    let before = desktop.state;
+                    desktop.complete(result);
+                    if std::mem::discriminant(&before) != std::mem::discriminant(&desktop.state) {
+                        match desktop.state {
+                            Desktop::Off => {}
+                            Desktop::Updated(_) => crate::log!("Claude Desktop: synced"),
+                            status => crate::log!("Claude Desktop: {status:?}"),
+                        }
+                    }
+                }
                 AiCmd::Refresh => {}
             }
             next = rx.try_recv().ok();
@@ -160,6 +210,7 @@ struct Log {
     minutes: BTreeMap<i64, u64>,
     /// Claude repeats a message's usage on every line of it: id -> (minute, tokens).
     messages: HashMap<u64, (i64, u64)>,
+    model: Option<(DateTime<Utc>, &'static str)>,
     /// Codex's latest report.
     limits: Option<(DateTime<Utc>, CodexLimits)>,
 }
@@ -185,6 +236,8 @@ struct ClaudeLine<'a> {
 struct ClaudeMessage<'a> {
     #[serde(borrow)]
     id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
     usage: Option<ClaudeUsage>,
 }
 /// Cache reads are left out everywhere: they cost next to nothing and would drown the rest.
@@ -225,13 +278,14 @@ struct CodexUsage {
 #[serde(default)]
 struct CodexLimits {
     limit_id: Option<String>,
+    plan_type: Option<String>,
     primary: Option<CodexWindow>,
     secondary: Option<CodexWindow>,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct CodexWindow {
-    used_percent: f64,
+    used_percent: Option<f64>,
     window_minutes: Option<i64>,
     resets_at: Option<i64>,
     /// Older versions: relative to the event.
@@ -262,6 +316,7 @@ impl Log {
             busy: HashMap::new(),
             minutes: BTreeMap::new(),
             messages: HashMap::new(),
+            model: None,
             limits: None,
         }
     }
@@ -338,6 +393,18 @@ impl Log {
         if n == 0 || min < oldest() {
             return;
         }
+        if self.model.is_none_or(|(prev, _)| at >= prev)
+            && let Some(model) = m.model.as_deref().and_then(|id| {
+                id.split('-').find_map(|part| match part {
+                    "opus" => Some("Opus"),
+                    "sonnet" => Some("Sonnet"),
+                    "haiku" => Some("Haiku"),
+                    _ => None,
+                })
+            })
+        {
+            self.model = Some((at, model));
+        }
         let mut h = DefaultHasher::new();
         match m.id {
             Some(id) => (id, l.request).hash(&mut h),
@@ -380,7 +447,7 @@ impl Log {
         let since = |t: i64| self.minutes.range(t.div_euclid(60)..).map(|m| m.1).sum::<u64>();
         let base = Tool { id: self.id, tokens_today: since(midnight.timestamp()), ..Default::default() };
         match self.id {
-            ToolId::Claude => claude_tool(base, &self.minutes, now, exact, budget),
+            ToolId::Claude => claude_tool(Tool { tag: self.model.map(|(_, name)| name), ..base }, &self.minutes, now, exact, budget),
             ToolId::Codex => match &self.limits {
                 Some((at, l)) => codex_tool(Tool { session_tokens: since(now.timestamp() - WINDOW_MIN * 60), ..base }, *at, l).at(now),
                 None => Tool { session_tokens: since(now.timestamp() - WINDOW_MIN * 60), ..base },
@@ -399,16 +466,19 @@ fn local(secs: i64) -> Option<DateTime<Local>> {
 impl CodexLimits {
     /// Some models report a separate allowance under another id.
     fn usable(&self) -> bool {
-        self.limit_id.as_deref().is_none_or(|i| i == "codex") && (self.primary.is_some() || self.secondary.is_some())
+        self.limit_id.as_deref().is_none_or(|i| i == "codex") && self.primary.iter().chain(&self.secondary).any(|w| w.used_percent.is_some())
     }
 }
 
 fn codex_tool(mut t: Tool, at: DateTime<Utc>, l: &CodexLimits) -> Tool {
+    t.tag = l.plan_type.as_deref().and_then(|plan| ["Free", "Go", "Plus", "Pro", "Team", "Business", "Enterprise", "Edu"].into_iter().find(|name| name.eq_ignore_ascii_case(plan)));
     for (i, w) in [&l.primary, &l.secondary].into_iter().enumerate().filter_map(|(i, w)| Some((i, w.as_ref()?))) {
-        let used = (w.used_percent / 100.0).clamp(0.0, 1.0) as f32;
-        let resets = w.resets_at.or_else(|| Some(at.timestamp() + w.resets_in_seconds?)).and_then(local);
-        let minutes = w.window_minutes.unwrap_or(if i == 0 { WINDOW_MIN } else { 7 * 1440 });
+        let Some(pct) = w.used_percent else { continue };
+        let used = (pct / 100.0).clamp(0.0, 1.0) as f32;
+        let resets = w.resets_at.or_else(|| at.timestamp().checked_add(w.resets_in_seconds?)).and_then(local);
+        let minutes = w.window_minutes.filter(|m| *m > 0).unwrap_or(if i == 0 { WINDOW_MIN } else { 7 * 1440 });
         if minutes <= 1440 {
+            t.session_minutes = Some(minutes);
             (t.session, t.session_resets, t.has_session) = (used, resets, true);
         } else {
             (t.week, t.week_resets, t.monthly) = (Some(used), resets, minutes > 14 * 1440);
@@ -740,13 +810,16 @@ pub fn short(n: u64) -> String {
 pub fn demo() -> Ai {
     let t = |d, h, m| Local.with_ymd_and_hms(2026, 12, d, h, m, 0).single();
     Ai {
+        connection: Connection::Managed { restore: true, revision: 0 },
+        desktop: Desktop::Off,
         tools: vec![
             Tool {
                 id: ToolId::Claude,
-                session: 0.58,
-                session_resets: t(1, 14, 30),
-                week: Some(0.34),
-                week_resets: t(4, 9, 0),
+                tag: Some("Opus"),
+                session: 0.34,
+                session_resets: t(1, 14, 25),
+                week: Some(0.58),
+                week_resets: t(3, 17, 13),
                 tokens_today: 4_820_000,
                 has_session: true,
                 session_tokens: 2_310_000,
@@ -754,10 +827,11 @@ pub fn demo() -> Ai {
             },
             Tool {
                 id: ToolId::Codex,
-                session: 0.61,
-                session_resets: t(1, 15, 10),
-                week: Some(0.22),
-                week_resets: t(6, 18, 0),
+                tag: Some("Plus"),
+                session: 0.46,
+                session_resets: t(1, 15, 36),
+                week: Some(0.61),
+                week_resets: t(3, 17, 13),
                 tokens_today: 1_310_000,
                 has_session: true,
                 session_tokens: 940_000,
@@ -771,9 +845,9 @@ pub fn demo() -> Ai {
 mod tests {
     use super::*;
 
-    struct Dir(PathBuf);
+    pub(super) struct Dir(pub(super) PathBuf);
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub(super) fn new(name: &str) -> Dir {
             let d = std::env::temp_dir().join(format!("topbar-test-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&d).unwrap();
             Dir(d)
@@ -826,6 +900,18 @@ mod tests {
     }
 
     #[test]
+    fn provider_labels_and_missing_percentages() {
+        let mut l = Log::new(ToolId::Claude);
+        l.claude_line(claude(1, "a", 15).replace(r#""model":"m""#, r#""model":"claude-opus-4""#).as_bytes());
+        l.claude_line(claude(3, "b", 25).replace(r#""model":"m""#, r#""model":"claude-sonnet-4""#).as_bytes());
+        assert_eq!(l.tool(Local::now(), &Limits::default(), 0).tag, Some("Opus"));
+        let limits: CodexLimits = serde_json::from_str(r#"{"plan_type":"plus","primary":{},"secondary":{"used_percent":44}}"#).unwrap();
+        let t = codex_tool(Tool::default(), Utc::now(), &limits);
+        assert_eq!((t.tag, t.main(), t.has_session), (Some("Plus"), Some(0.44), false));
+        assert!(!serde_json::from_str::<CodexLimits>(r#"{"primary":{}}"#).unwrap().usable());
+    }
+
+    #[test]
     fn codex_events() {
         let d = Dir::new("codex");
         let p = d.0.join("rollout-1.jsonl");
@@ -846,7 +932,7 @@ mod tests {
         let t = l.tool(Local::now(), &Limits::default(), 0);
         assert_eq!((t.has_session, t.week, t.main()), (false, Some(0.41), Some(0.41)));
         assert_eq!(t.at(Local::now() + chrono::Duration::hours(2)).week, Some(0.0));
-        assert_eq!(last_limits(&p, &l.marker).unwrap().1.primary.unwrap().used_percent, 41.0);
+        assert_eq!(last_limits(&p, &l.marker).unwrap().1.primary.unwrap().used_percent, Some(41.0));
     }
 
     #[test]

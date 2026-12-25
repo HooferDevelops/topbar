@@ -157,17 +157,29 @@ fn top_windows() -> Vec<HWND> {
 
 /// An app's window reaches into this part of the screen.
 pub fn windows_over(area: &RECT) -> bool {
-    top_windows().into_iter().any(|h| unsafe {
-        if IsIconic(h).as_bool() {
-            return false;
+    struct Check<'a> {
+        area: &'a RECT,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let check = unsafe { &mut *(lp.0 as *mut Check<'_>) };
+        if !on_taskbar(h) || unsafe { IsIconic(h) }.as_bool() {
+            return true.into();
         }
         // Without the invisible borders.
         let mut r = RECT::default();
-        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() {
-            let _ = GetWindowRect(h, &mut r);
+        unsafe {
+            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(h, &mut r).is_err() {
+                return true.into();
+            }
         }
-        r.left < area.right && area.left < r.right && r.top < area.bottom && area.top < r.bottom
-    })
+        let area = check.area;
+        check.found = r.left < area.right && area.left < r.right && r.top < area.bottom && area.top < r.bottom;
+        (!check.found).into()
+    }
+    let mut check = Check { area, found: false };
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut check as *mut _ as isize)) };
+    check.found
 }
 
 // ---- grouping ----
@@ -254,7 +266,7 @@ fn icon_thread() -> Sender<(String, Source, Option<isize>)> {
     let (tx, rx) = std::sync::mpsc::channel::<(String, Source, Option<isize>)>();
     shell::sta("apps-icons", move || {
         for (id, src, window) in rx {
-            let i = shell::icon(&src, window).or_else(shell::generic_icon);
+            let i = shell::icon(&src, window);
             ICONS.lock().unwrap_or_else(|e| e.into_inner()).push((id, i));
             notify(WM_ICONS);
         }
@@ -454,7 +466,7 @@ impl Tracker {
                 if !self.icons.contains_key(&g.id) && self.asked.insert(g.id.clone()) {
                     let _ = self.ask.send((g.id.clone(), g.known.source.clone(), g.windows.first().copied()));
                 }
-                let win = |h: &isize| self.windows.get(h).map(|t| Win { hwnd: *h, title: t.title.clone(), minimized: t.minimized });
+                let win = |h: &isize| self.windows.get(h).map(|t| Win { hwnd: *h, title: t.title.clone(), minimized: t.minimized, task: t.ident.task });
                 AppItem {
                     id: g.id.clone(),
                     name: g.known.name.clone(),
