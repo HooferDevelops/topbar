@@ -125,6 +125,10 @@ pub trait Compact {
     fn badge(&mut self, _ui: &mut Ui, _r: Rect, _s: &State) -> bool {
         false
     }
+    /// Whether other activities may put their badge on this one.
+    fn badges(&self) -> bool {
+        true
+    }
     /// Panel opened by clicking the island (unless `ui` handled the click).
     fn target(&self) -> Panel {
         Panel::Dashboard
@@ -134,6 +138,7 @@ pub trait Compact {
 /// Highest priority first. The clock is always active.
 fn activities() -> Vec<Box<dyn Compact>> {
     vec![
+        Box::new(stash::DropCompact::default()),
         Box::new(timer::Ringing),
         Box::new(notifications::CodeCompact),
         Box::new(notifications::NoteCompact::default()),
@@ -406,7 +411,7 @@ impl Island {
                 }
                 let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
                 for j in i + 1..self.compact.len() {
-                    if self.compact[j].active(s) && self.compact[i].height() > H {
+                    if self.compact[j].active(s) && self.compact[i].height() > H && self.compact[i].badges() {
                         let c = &mut self.compact[j];
                         if ui.scope(("compact", j), |ui| c.badge(ui, slot, s)) {
                             break;
@@ -453,6 +458,12 @@ impl Island {
             let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
             if p.closing {
                 ui.set_disabled(true);
+            }
+            if self.open.is_some() {
+                // The panel's content is drawn after all backgrounds, so cover it again.
+                let th = ui.theme;
+                ui.fill(p.now, 16.0, th.panel_top.mix(th.panel_bottom, 0.3).alpha(k));
+                ui.stroke(p.now, 16.0, 1.0, white(0.08 * k));
             }
             ui.layer(Layer { opacity: k, blur: (1.0 - k) * 6.0, clip: Some((p.now, 16.0)), ..Default::default() }, |ui| {
                 ui.scope("popover", |ui| {

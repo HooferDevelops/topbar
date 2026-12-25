@@ -11,6 +11,7 @@
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
+//!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
 //!   timer SECS | ring | focus on|off | battery PCT | charging on|off | now HH:MM
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
@@ -238,6 +239,17 @@ pub fn run(script: &str) -> Result<()> {
             "focus" => {
                 let session = focus::Session { started: now, ends: now + chrono::Duration::minutes(25), on_break: false, round: 1, paused_s: None };
                 sim.app.s.focus.session = on.then_some(session);
+            }
+            "drag" => {
+                use stash::StashKind::*;
+                sim.app.s.stash.over = [("file", File), ("image", Image), ("link", Link), ("text", Text)].into_iter().find(|k| k.0 == a).map(|k| k.1);
+            }
+            "drop" => {
+                sim.app.s.stash.over = None;
+                match a.strip_prefix("text ") {
+                    Some(t) => stash::drop_text(&mut sim.app.s, t.into()),
+                    None => stash::drop_files(&mut sim.app.s, a.split('|').map(|p| p.trim().into()).collect()),
+                }
             }
             "battery" => sim.app.s.sys.battery.get_or_insert_default().percent = n[0] as u8,
             "charging" => sim.app.s.sys.battery.get_or_insert_default().charging = on,

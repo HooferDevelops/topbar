@@ -102,6 +102,8 @@ pub struct LauncherCfg {
 pub struct FocusCfg {
     pub work_min: u32,
     pub break_min: u32,
+    /// Work phases per session.
+    pub rounds: u32,
     pub mute_notifications: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -161,7 +163,7 @@ impl Default for LauncherCfg {
 }
 impl Default for FocusCfg {
     fn default() -> Self {
-        FocusCfg { work_min: 25, break_min: 5, mute_notifications: true }
+        FocusCfg { work_min: 25, break_min: 5, rounds: 4, mute_notifications: true }
     }
 }
 

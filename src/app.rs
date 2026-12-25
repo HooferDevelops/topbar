@@ -49,6 +49,8 @@ impl App {
         s.time = ui.time;
         s.screen.scale = scale;
         s.screen.w = sf.size.0 as f32 / scale;
+        crate::services::timer::tick(s);
+        crate::services::focus::tick(s);
 
         match s.request.take() {
             Some(Request::Open(p)) => self.island.show(p, false, ui, s),
