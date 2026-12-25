@@ -1191,6 +1191,7 @@ dependencies = [
  "toml_edit",
  "ureq",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
 ]
