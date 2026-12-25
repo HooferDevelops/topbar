@@ -235,6 +235,11 @@ impl Ui {
         self.clips.last().map_or(r, |c| c.intersect(&r))
     }
 
+    /// Area drawing is limited to, if any.
+    pub fn clip_rect(&self) -> Option<Rect> {
+        self.clips.last().copied()
+    }
+
     /// Registers an interactive area. Areas registered later win where they overlap.
     pub fn interact(&mut self, id: impl Hash, r: Rect) -> Response {
         let id = self.id(id);

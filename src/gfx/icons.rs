@@ -41,6 +41,7 @@ pub const TRASH: &str = "\u{E74D}";
 pub const COPY: &str = "\u{E8C8}";
 pub const PIN: &str = "\u{E718}";
 pub const UNPIN: &str = "\u{E77A}";
+pub const ADMIN: &str = "\u{E7EF}";
 pub const FOLDER: &str = "\u{E8B7}";
 pub const FILE: &str = "\u{E8A5}";
 pub const PICTURE: &str = "\u{E8B9}";

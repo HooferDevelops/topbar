@@ -136,7 +136,7 @@ impl App {
 
     /// Something is open that should get keys and close when focus is lost.
     pub fn wants_focus(&self) -> bool {
-        self.island.is_open() || self.island.has_popover() || self.s.edit_bar
+        self.island.wants_focus() || self.s.edit_bar
     }
     /// Resting clickable areas (rect, radius).
     pub fn regions(&self) -> Vec<(Rect, f32)> {

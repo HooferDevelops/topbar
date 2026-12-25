@@ -5,6 +5,7 @@ pub mod clocks;
 pub mod cpu;
 pub mod edit;
 pub mod github;
+pub mod preview;
 pub mod quick;
 pub mod ram;
 pub mod status;
@@ -313,6 +314,9 @@ impl Bar {
             }
             // Lifted pills go on top.
             shapes.extend(side.iter().filter(|sl| sl.lift >= 0.01).map(|sl| sl.shape(ui.theme)));
+            if let Some(apps) = side.iter().find(|sl| sl.id == "apps") {
+                apps::fit(c - MARGIN - (edge - island_w * 0.5) + apps.target.w);
+            }
             let over = edge > c - MARGIN;
             self.fade[i].step(if over { 90.0 } else { 0.0 }, Spring::SMOOTH, dt);
             if !self.fade[i].settled() {

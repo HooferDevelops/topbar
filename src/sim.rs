@@ -12,7 +12,7 @@
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
 //!   timer SECS | ring | focus on|off | battery PCT|off | charging on|off | now HH:MM
-//!   cpu 0..1 (next system sample)
+//!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
 use crate::gfx::target::TextureTarget;
@@ -220,6 +220,7 @@ pub fn run(script: &str) -> Result<()> {
                 sim.app.s.notes.popup = Some((note, t + 5.0));
             }
             "code" => sim.app.s.notes.code = Some(notifications::Code { code: a, app: "Messages".into(), from: t, until: t + 30.0 }),
+            "apps" => apps::sim(&mut sim.app.s, &a),
             "osd" => {
                 let kind = if a.starts_with("br") {
                     OsdKind::Brightness
