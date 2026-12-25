@@ -1,0 +1,624 @@
+//! Two stacked windows: a click-through one that shows pixels, and an invisible one whose region
+//! matches the pills and panels, which receives input.
+use super::{appbar, dragdrop, hotkey, taskbar};
+use crate::app::{App, Outside};
+use crate::bar;
+use crate::bus;
+use crate::config;
+use crate::gfx::{Gfx, target::WindowTarget};
+use crate::island::Panel;
+use crate::state::{Request, State};
+use crate::ui::{Input, Key, Rect};
+use anyhow::{Result, bail};
+use std::cell::RefCell;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetDpiForMonitor;
+use windows::Win32::UI::Input::Ime::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+/// Things the window procedures record for the loop.
+#[derive(Default)]
+struct Pending {
+    /// Mouse buttons in order: (button, down, double).
+    buttons: std::collections::VecDeque<(usize, bool, bool)>,
+    mouse: Option<(i32, i32)>,
+    moved: bool,
+    wheel: f32,
+    keys: Vec<Key>,
+    text: String,
+    high: u16,
+    drag_over: bool,
+    woke: bool,
+    deactivated: bool,
+    relayout: bool,
+    explorer: bool,
+    fullscreen_check: bool,
+    hotkey: Option<usize>,
+    open: Option<Panel>,
+    quit: bool,
+    tracking: bool,
+}
+
+thread_local! {
+    static P: RefCell<Pending> = RefCell::default();
+    static TASKBAR_MSG: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+}
+
+/// Lets drag-and-drop report pointer position and hover state (screen pixels).
+pub fn drag_input(over: bool, screen: Option<(i32, i32)>) {
+    P.with_borrow_mut(|p| {
+        p.drag_over = over;
+        if let Some(q) = screen {
+            p.mouse = Some(q);
+        }
+        p.moved = true;
+        p.woke = true;
+    });
+}
+
+fn mods() -> (bool, bool, bool) {
+    let d = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+    (d(VK_CONTROL), d(VK_SHIFT), d(VK_MENU))
+}
+
+unsafe extern "system" fn input_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let point = || (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let button = |b: usize, down: bool, dbl: bool| {
+        let (x, y) = point();
+        let mut pt = POINT { x, y };
+        let _ = unsafe { ClientToScreen(h, &mut pt) };
+        P.with_borrow_mut(|p| {
+            p.mouse = Some((pt.x, pt.y));
+            p.moved = true;
+            p.buttons.push_back((b, down, dbl));
+        });
+        unsafe {
+            if down {
+                SetCapture(h);
+            } else {
+                let _ = ReleaseCapture();
+            }
+        }
+        LRESULT(0)
+    };
+    match m {
+        bus::WM_WAKE => P.with_borrow_mut(|p| p.woke = true),
+        super::WM_OPEN => P.with_borrow_mut(|p| {
+            p.open = Panel::ALL.get(wp.0).copied();
+            p.woke = true;
+        }),
+        appbar::WM_APPBAR => P.with_borrow_mut(|p| match wp.0 as u32 {
+            ABN_POSCHANGED => p.relayout = true,
+            ABN_FULLSCREENAPP => p.fullscreen_check = true,
+            _ => {}
+        }),
+        WM_MOUSEMOVE => {
+            let (x, y) = point();
+            let mut pt = POINT { x, y };
+            let _ = unsafe { ClientToScreen(h, &mut pt) };
+            let track = P.with_borrow_mut(|p| {
+                p.mouse = Some((pt.x, pt.y));
+                p.moved = true;
+                !std::mem::replace(&mut p.tracking, true)
+            });
+            if track {
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let _ = unsafe { TrackMouseEvent(&mut t) };
+            }
+        }
+        WM_MOUSELEAVE => P.with_borrow_mut(|p| {
+            p.mouse = None;
+            p.moved = true;
+            p.tracking = false;
+        }),
+        WM_LBUTTONDOWN => return button(0, true, false),
+        WM_LBUTTONDBLCLK => return button(0, true, true),
+        WM_LBUTTONUP => return button(0, false, false),
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => return button(1, true, false),
+        WM_RBUTTONUP => return button(1, false, false),
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => return button(2, true, false),
+        WM_MBUTTONUP => return button(2, false, false),
+        WM_MOUSEWHEEL => P.with_borrow_mut(|p| p.wheel += (wp.0 >> 16) as i16 as f32 / 120.0),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let (ctrl, shift, alt) = mods();
+            P.with_borrow_mut(|p| p.keys.push(Key { vk: wp.0 as u16, ctrl, shift, alt }));
+            if m == WM_SYSKEYDOWN && wp.0 as u16 == VK_F4.0 {
+                return LRESULT(0);
+            }
+        }
+        WM_CHAR => P.with_borrow_mut(|p| {
+            let u = wp.0 as u16;
+            if (0xD800..0xDC00).contains(&u) {
+                p.high = u;
+            } else if (0xDC00..0xE000).contains(&u) {
+                p.text.extend(char::decode_utf16([p.high, u]).flatten());
+            } else if u >= 32 && u != 127 {
+                p.text.extend(char::from_u32(u as u32));
+            }
+        }),
+        WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 => P.with_borrow_mut(|p| p.deactivated = true),
+        WM_HOTKEY => P.with_borrow_mut(|p| p.hotkey = Some(wp.0)),
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => P.with_borrow_mut(|p| p.relayout |= m != WM_SETTINGCHANGE || wp.0 == SPI_SETWORKAREA.0 as usize),
+        WM_CLOSE | WM_DESTROY => {
+            P.with_borrow_mut(|p| p.quit = true);
+            return LRESULT(0);
+        }
+        WM_ENDSESSION if wp.0 != 0 => taskbar::restore(),
+        WM_ERASEBKGND => return LRESULT(1),
+        _ if m == TASKBAR_MSG.with(|t| *t) => P.with_borrow_mut(|p| p.explorer = true),
+        _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+    unsafe { DefWindowProcW(h, m, wp, lp) }
+}
+
+unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    unsafe { DefWindowProcW(h, m, wp, lp) }
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    P.with_borrow_mut(|p| {
+        p.fullscreen_check = true;
+        p.woke = true;
+    });
+}
+
+struct Monitor {
+    rect: RECT,
+    dpi: f32,
+}
+
+fn monitor(index: usize) -> Monitor {
+    unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        unsafe { (*(lp.0 as *mut Vec<HMONITOR>)).push(m) };
+        true.into()
+    }
+    unsafe {
+        let mut all: Vec<HMONITOR> = vec![];
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut all as *mut _ as isize));
+        let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        all.sort_by_key(|m| *m != primary);
+        let m = all.get(index).copied().unwrap_or(primary);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut i);
+        let (mut x, mut y) = (96, 96);
+        let _ = GetDpiForMonitor(m, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        Monitor { rect: i.rcMonitor, dpi: x as f32 / 96.0 }
+    }
+}
+
+/// A window that is not ours or the shell's covers the whole monitor.
+fn fullscreen_app(mon: &RECT, ours: [HWND; 2]) -> bool {
+    unsafe {
+        let f = GetForegroundWindow();
+        if f.is_invalid() || ours.contains(&f) || f == GetShellWindow() || f == GetDesktopWindow() {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(f, &mut name) as usize;
+        if matches!(String::from_utf16_lossy(&name[..n]).as_str(), "WorkerW" | "Progman" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow" | "MultitaskingViewFrame")
+        {
+            return false;
+        }
+        let mut r = RECT::default();
+        let _ = GetWindowRect(f, &mut r);
+        let maximised_frame = GetWindowLongPtrW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        !maximised_frame && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom
+    }
+}
+
+struct Shell {
+    view: HWND,
+    input: HWND,
+    app: App,
+    target: WindowTarget,
+    mon: Monitor,
+    scale: f32,
+    region: Vec<(Rect, f32)>,
+    reserved: bool,
+    hidden: bool,
+    prev_foreground: HWND,
+    focused: bool,
+    dirty: bool,
+    last: Instant,
+    cfg: std::sync::Arc<config::Config>,
+    rx: Receiver<bus::Update>,
+}
+
+fn create(class: PCWSTR, proc: WNDPROC, ex: WINDOW_EX_STYLE) -> Result<HWND> {
+    unsafe {
+        let inst = GetModuleHandleW(None)?;
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: proc,
+            hInstance: inst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        });
+        Ok(CreateWindowExW(ex | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, class, w!("Topbar"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None)?)
+    }
+}
+
+pub fn run() -> Result<()> {
+    unsafe {
+        let _single = CreateMutexW(None, true, w!("Local\\TopbarSingleInstance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            bail!("already running");
+        }
+        OleInitialize(None)?;
+    }
+    let old = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        crate::log!("panic: {i}");
+        old(i);
+    }));
+
+    let cfg = config::get();
+    let rx = bus::init();
+    let view = create(w!("TopbarView"), Some(view_proc), WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
+    let input = create(super::CLASS, Some(input_proc), WINDOW_EX_STYLE(0))?;
+    unsafe {
+        SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+    bus::set_window(input);
+
+    let mon = monitor(cfg.monitor);
+    let scale = mon.dpi * cfg.scale;
+    let gfx = Gfx::new(&cfg.font)?;
+    let w = (mon.rect.right - mon.rect.left) as u32;
+    let h = ((bar::TOP + bar::H + 20.0) * scale) as u32;
+    let target = WindowTarget::new(&gfx, view, (w, h))?;
+    let state = State::empty(cfg.clone());
+    let mut sh = Shell {
+        view,
+        input,
+        app: App::new(gfx, state),
+        target,
+        mon,
+        scale,
+        region: vec![],
+        reserved: false,
+        hidden: false,
+        prev_foreground: HWND::default(),
+        focused: false,
+        dirty: true,
+        last: Instant::now(),
+        cfg,
+        rx,
+    };
+    sh.relayout();
+    unsafe {
+        let _ = ShowWindow(view, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(input, SW_SHOWNOACTIVATE);
+    }
+    dragdrop::register(input);
+    hotkey::apply(input);
+    super::autostart::apply(sh.cfg.autostart);
+    config::watch();
+    crate::services::start_all();
+    sh.frame()?;
+    taskbar::apply(sh.cfg.hide_taskbar);
+
+    let r = sh.pump();
+
+    taskbar::restore();
+    hotkey::stop(input);
+    dragdrop::revoke(input);
+    appbar::reserve(input, &mut sh.reserved, None);
+    match r {
+        Ok(true) => {
+            // The mutex is released when this process exits, so the new one retries briefly.
+            std::process::Command::new(std::env::current_exe()?).arg("--after").arg(std::process::id().to_string()).spawn()?;
+            Ok(())
+        }
+        Ok(false) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+impl Shell {
+    fn relayout(&mut self) {
+        self.mon = monitor(self.cfg.monitor);
+        self.scale = self.mon.dpi * self.cfg.scale;
+        let r = self.mon.rect;
+        let area = self.cfg.reserve_space.then_some((r, ((bar::TOP + bar::H + 8.0) * self.scale) as i32));
+        appbar::reserve(self.input, &mut self.reserved, area);
+        let sc = &mut self.app.s.screen;
+        sc.origin = (r.left, r.top);
+        sc.w = (r.right - r.left) as f32 / self.scale;
+        sc.h = (r.bottom - r.top) as f32 / self.scale;
+        sc.scale = self.scale;
+        unsafe {
+            let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(self.view, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, self.target.size().1 as i32, flags);
+            let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        }
+        self.region.clear();
+        self.dirty = true;
+    }
+
+    /// Matches the drawing surface to what is showing, so an idle bar costs little to compose.
+    fn fit(&mut self) -> Result<()> {
+        let w = (self.mon.rect.right - self.mon.rect.left) as u32;
+        let full = (self.mon.rect.bottom - self.mon.rect.top) as u32;
+        let need = ((self.app.island.bottom() + 70.0) * self.scale) as u32;
+        let small = ((bar::TOP + bar::H + 20.0) * self.scale) as u32;
+        let open = self.app.wants_focus() || need > small + (12.0 * self.scale) as u32 + (50.0 * self.scale) as u32;
+        let h = if open { full } else { small };
+        if (w, h) != self.target.size() {
+            unsafe {
+                let r = self.mon.rect;
+                let _ = SetWindowPos(self.view, None, r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            self.target.resize((w, h))?;
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self) -> Result<Vec<Outside>> {
+        self.fit()?;
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        self.app.s.now = chrono::Local::now();
+        let sf = self.target.surface(&self.app.ui)?;
+        let out = self.app.frame(sf, self.scale, dt, None)?;
+        self.target.present()?;
+        self.update_region();
+        Ok(out)
+    }
+
+    fn update_region(&mut self) {
+        let r = self.app.regions();
+        if r == self.region {
+            return;
+        }
+        unsafe {
+            let k = self.scale;
+            let all = CreateRectRgn(0, 0, 0, 0);
+            for (q, radius) in &r {
+                // Up to the screen edge, so the pointer can be thrown at the top.
+                let top = if q.y <= bar::TOP { 0.0 } else { q.y };
+                let d = (radius * 2.0 * k) as i32;
+                let one = CreateRoundRectRgn((q.x * k) as i32, (q.y * k) as i32, (q.right() * k).ceil() as i32 + 1, (q.bottom() * k).ceil() as i32 + 1, d, d);
+                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+                let _ = DeleteObject(one.into());
+                if top < q.y {
+                    let strip = CreateRectRgn((q.x * k) as i32, 0, (q.right() * k) as i32, ((q.y + 17.0) * k) as i32);
+                    CombineRgn(Some(all), Some(all), Some(strip), RGN_OR);
+                    let _ = DeleteObject(strip.into());
+                }
+            }
+            SetWindowRgn(self.input, Some(all), false);
+        }
+        self.region = r;
+    }
+
+    fn set_focus(&mut self, on: bool) {
+        if on == self.focused {
+            return;
+        }
+        self.focused = on;
+        unsafe {
+            if on {
+                self.prev_foreground = GetForegroundWindow();
+                // Taking the foreground is only allowed right after user input; attach to be sure.
+                let other = GetWindowThreadProcessId(self.prev_foreground, None);
+                let me = windows::Win32::System::Threading::GetCurrentThreadId();
+                let joined = other != 0 && other != me && windows::Win32::System::Threading::AttachThreadInput(me, other, true).as_bool();
+                let _ = SetForegroundWindow(self.input);
+                let _ = SetFocus(Some(self.input));
+                if joined {
+                    let _ = windows::Win32::System::Threading::AttachThreadInput(me, other, false);
+                }
+                P.with_borrow_mut(|p| p.deactivated = false);
+            } else if GetForegroundWindow() == self.input && !self.prev_foreground.is_invalid() {
+                let _ = SetForegroundWindow(self.prev_foreground);
+            }
+        }
+    }
+
+    /// Moves queued OS events into `ui.input`; at most one button change per frame.
+    fn feed(&mut self) {
+        let hot = P.with_borrow_mut(|p| {
+            let i: &mut Input = &mut self.app.ui.input;
+            if p.moved {
+                p.moved = false;
+                let o = self.app.s.screen.origin;
+                let (k, min_y) = (self.scale, bar::TOP + 2.0);
+                i.mouse = p.mouse.map(|(x, y)| ((x - o.0) as f32 / k, ((y - o.1) as f32 / k).max(min_y)));
+                i.drag_over = p.drag_over;
+                self.dirty = true;
+            }
+            let (ctrl, shift, _) = mods();
+            (i.ctrl, i.shift) = (ctrl, shift);
+            if p.wheel != 0.0 {
+                i.wheel += std::mem::take(&mut p.wheel);
+                self.dirty = true;
+            }
+            if !p.keys.is_empty() || !p.text.is_empty() {
+                i.keys.append(&mut p.keys);
+                i.text.push_str(&std::mem::take(&mut p.text));
+                self.dirty = true;
+            }
+            if let Some((b, down, dbl)) = p.buttons.pop_front() {
+                i.down[b] = down;
+                if down {
+                    i.pressed[b] = true
+                } else {
+                    i.released[b] = true
+                }
+                i.double = dbl;
+                self.dirty = true;
+            }
+            if let Some(o) = p.open.take() {
+                self.app.s.request = Some(Request::Toggle(o));
+                self.dirty = true;
+            }
+            p.hotkey.take()
+        });
+        if let Some(r) = hot.and_then(hotkey::pressed) {
+            self.app.s.request = Some(r);
+            self.dirty = true;
+        }
+    }
+
+    /// Returns true to restart.
+    fn pump(&mut self) -> Result<bool> {
+        let mut check_at = Instant::now();
+        loop {
+            unsafe {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+            let mut n = 0;
+            while let Ok(f) = self.rx.try_recv() {
+                f(&mut self.app.s);
+                n += 1;
+            }
+            let (quit, deact, relayout, explorer, full) = P.with_borrow_mut(|p| {
+                p.woke = false;
+                (p.quit, std::mem::take(&mut p.deactivated), std::mem::take(&mut p.relayout), std::mem::take(&mut p.explorer), std::mem::take(&mut p.fullscreen_check))
+            });
+            if quit {
+                return Ok(false);
+            }
+            self.dirty |= n > 0 || self.app.s.request.is_some();
+            if !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg) {
+                let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
+                if old.font != self.cfg.font {
+                    return Ok(true);
+                }
+                if (old.monitor, old.scale, old.reserve_space) != (self.cfg.monitor, self.cfg.scale, self.cfg.reserve_space) {
+                    self.relayout();
+                }
+                if old.hide_taskbar != self.cfg.hide_taskbar {
+                    taskbar::apply(self.cfg.hide_taskbar);
+                }
+                if old.autostart != self.cfg.autostart {
+                    super::autostart::apply(self.cfg.autostart);
+                }
+                hotkey::apply(self.input);
+                self.dirty = true;
+            }
+            if explorer {
+                self.reserved = false;
+                taskbar::apply(self.cfg.hide_taskbar);
+            }
+            if relayout || explorer {
+                self.relayout();
+            }
+            if deact && self.focused {
+                self.focused = false;
+                self.app.s.request = Some(Request::Close);
+                self.app.island.close_popover(&mut self.app.ui);
+                self.dirty = true;
+            }
+            if full || check_at.elapsed().as_secs() >= 2 {
+                check_at = Instant::now();
+                let hide = self.cfg.hide_in_fullscreen && fullscreen_app(&self.mon.rect, [self.view, self.input]);
+                if hide != self.hidden {
+                    self.hidden = hide;
+                    unsafe {
+                        for w in [self.view, self.input] {
+                            let _ = ShowWindow(w, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                        }
+                    }
+                    self.dirty = true;
+                }
+            }
+            self.feed();
+
+            let (animating, at) = self.app.ui.wants();
+            let since = self.last.elapsed().as_secs_f64();
+            let due = at - self.app.ui.time - since;
+            if !self.hidden && (self.dirty || animating || due <= 0.0) {
+                if !(self.dirty || animating) || since > 0.2 {
+                    // Waking from idle: do not integrate the time spent asleep into springs.
+                    self.app.ui.time += (since - 1.0 / 120.0).max(0.0);
+                    self.last = Instant::now() - std::time::Duration::from_micros(8333);
+                }
+                self.dirty = false;
+                self.target.wait();
+                let out = match self.frame() {
+                    Ok(o) => o,
+                    Err(e) => {
+                        crate::log!("frame: {e:#}; recreating device");
+                        self.recover()?;
+                        vec![]
+                    }
+                };
+                let f = self.app.wants_focus();
+                self.set_focus(f);
+                self.place_ime();
+                for o in out {
+                    match o {
+                        Outside::Quit => return Ok(false),
+                        Outside::Restart => return Ok(true),
+                        Outside::DragFiles(f) => {
+                            dragdrop::drag_out(&f);
+                            self.app.ui.input.down = [false; 3];
+                            self.dirty = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            let ms = if self.hidden { 500.0 } else { (due * 1000.0).clamp(0.0, 2000.0) };
+            unsafe {
+                let more = P.with_borrow(|p| !p.buttons.is_empty() || p.woke);
+                if !more {
+                    MsgWaitForMultipleObjectsEx(None, ms.ceil() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+    }
+
+    fn recover(&mut self) -> Result<()> {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let size = self.target.size();
+            if let Ok(g) = Gfx::new(&self.cfg.font)
+                && let Ok(t) = WindowTarget::new(&g, self.view, size)
+            {
+                self.target = t;
+                self.app.ui.replace_gfx(g);
+                self.dirty = true;
+                return Ok(());
+            }
+        }
+        bail!("graphics device could not be recreated")
+    }
+
+    fn place_ime(&self) {
+        let Some(r) = self.app.ui.ime else { return };
+        unsafe {
+            let c = ImmGetContext(self.input);
+            if !c.is_invalid() {
+                let pt = POINT { x: (r.x * self.scale) as i32, y: (r.bottom() * self.scale) as i32 };
+                let _ = ImmSetCompositionWindow(c, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: pt, rcArea: RECT::default() });
+                let _ = ImmReleaseContext(self.input, c);
+            }
+        }
+    }
+}

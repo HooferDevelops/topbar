@@ -1,0 +1,115 @@
+//! One frame of the bar, independent of where it is drawn (window or simulator).
+use crate::bar::{self, Bar};
+use crate::gfx::target::Surface;
+use crate::gfx::{Gfx, Image, Shape};
+use crate::island::Island;
+use crate::state::{Request, State};
+use crate::ui::*;
+use anyhow::Result;
+use chrono::Timelike;
+
+pub struct App {
+    pub ui: Ui,
+    pub s: State,
+    bar: Bar,
+    pub island: Island,
+    shapes: Vec<Shape>,
+    theme_key: (Option<Color>, String, f32),
+}
+
+/// Requests the platform layer has to carry out.
+pub enum Outside {
+    DragFiles(Vec<std::path::PathBuf>),
+    Restart,
+    Quit,
+}
+
+impl App {
+    pub fn new(gfx: Gfx, s: State) -> App {
+        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), shapes: vec![], theme_key: (None, String::new(), -1.0) }
+    }
+
+    fn refresh_theme(&mut self) {
+        let c = &self.s.cfg;
+        let key = (self.s.wallpaper.color, c.accent.clone(), c.opacity);
+        if key == self.theme_key {
+            return;
+        }
+        let fixed = c.accent.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).map(hex);
+        let seed = fixed.or(self.s.wallpaper.color);
+        self.ui.theme = seed.map_or_else(Theme::default, |k| Theme::from_seed(k, c.opacity));
+        self.theme_key = key;
+    }
+
+    /// Draws a frame. `bg` is only used by the simulator.
+    pub fn frame(&mut self, sf: &Surface, scale: f32, dt: f32, bg: Option<&Image>) -> Result<Vec<Outside>> {
+        self.refresh_theme();
+        let (ui, s) = (&mut self.ui, &mut self.s);
+        ui.begin_frame(dt);
+        s.time = ui.time;
+        s.screen.scale = scale;
+        s.screen.w = sf.size.0 as f32 / scale;
+
+        match s.request.take() {
+            Some(Request::Open(p)) => self.island.show(p, false, ui, s),
+            Some(Request::Toggle(p)) if self.island.panel() == Some(p) => self.island.close(ui, s),
+            Some(Request::Toggle(p)) => self.island.show(p, false, ui, s),
+            Some(Request::Close) => self.island.close(ui, s),
+            None => {}
+        }
+        if ui.input.pressed.iter().any(|p| *p) {
+            let on_bar = ui.input.mouse.is_some_and(|(x, y)| self.bar.targets().any(|r| r.contains(x, y)));
+            self.island.press_outside(ui, s, on_bar);
+        }
+
+        self.shapes.clear();
+        self.island.layout(ui, s, &mut self.shapes);
+        self.bar.layout(ui, s, self.island.target_w(), &mut self.shapes);
+
+        unsafe { ui.imm.ClearRenderTargetView(&sf.rtv, &[0.0; 4]) };
+        if let Some(bg) = bg {
+            ui.begin(&sf.bmp, scale);
+            let r = rect(0.0, 0.0, s.screen.w, s.screen.h);
+            ui.image(bg, r, 0.0, 1.0);
+            ui.end()?;
+        }
+        ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade());
+        ui.begin(&sf.bmp, scale);
+        self.bar.paint(ui, s);
+        self.island.paint(ui, s);
+        ui.end()?;
+
+        let mut out = vec![];
+        for c in std::mem::take(&mut ui.cmds) {
+            match c {
+                Cmd::Open(p) => {
+                    let nested = self.island.is_open();
+                    self.island.show(p, nested, ui, s)
+                }
+                Cmd::Toggle(p) => {
+                    self.island.close_popover(ui);
+                    if self.island.panel() == Some(p) { self.island.close(ui, s) } else { self.island.show(p, false, ui, s) }
+                }
+                Cmd::Close => self.island.close(ui, s),
+                Cmd::Popover(r, v) => self.island.show_popover(r, v, ui, s),
+                Cmd::ClosePopover => self.island.close_popover(ui),
+                Cmd::DragFiles(f) => out.push(Outside::DragFiles(f)),
+                Cmd::Restart => out.push(Outside::Restart),
+                Cmd::Quit => out.push(Outside::Quit),
+            }
+        }
+        ui.end_frame();
+        let secs = s.now.second() as f64 + s.now.nanosecond().min(999_999_999) as f64 / 1e9;
+        ui.repaint_after(60.0 - secs + 0.01);
+        Ok(out)
+    }
+
+    /// Something is open that should get keys and close when focus is lost.
+    pub fn wants_focus(&self) -> bool {
+        self.island.is_open() || self.island.has_popover()
+    }
+    /// Resting clickable areas (rect, radius).
+    pub fn regions(&self) -> Vec<(Rect, f32)> {
+        self.bar.targets().map(|r| (r, bar::H * 0.5)).chain(self.island.targets(&self.s)).collect()
+    }
+}

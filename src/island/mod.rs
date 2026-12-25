@@ -1,0 +1,501 @@
+//! The centre pill. It shows the most important live activity and morphs into panels.
+pub mod ai;
+pub mod calendar;
+pub mod clock;
+pub mod dashboard;
+pub mod focus;
+pub mod github;
+pub mod launcher;
+pub mod layouts;
+pub mod media;
+pub mod notifications;
+pub mod quick;
+pub mod settings;
+pub mod stash;
+pub mod system;
+pub mod timer;
+pub mod todo;
+pub mod tray;
+pub mod wallpaper;
+pub mod weather;
+
+use crate::bar::{H, TOP};
+use crate::gfx::{Layer, Shape, T, icons};
+use crate::state::State;
+use crate::ui::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Panel {
+    Dashboard,
+    Launcher,
+    Calendar,
+    Todo,
+    Notifications,
+    Stash,
+    Layouts,
+    Timer,
+    Focus,
+    Quick,
+    Settings,
+    Wallpaper,
+    System,
+    Weather,
+    Github,
+    Ai,
+    Media,
+    Clocks,
+    Tray,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 19] = [
+        Panel::Dashboard,
+        Panel::Launcher,
+        Panel::Calendar,
+        Panel::Todo,
+        Panel::Notifications,
+        Panel::Stash,
+        Panel::Layouts,
+        Panel::Timer,
+        Panel::Focus,
+        Panel::Quick,
+        Panel::Settings,
+        Panel::Wallpaper,
+        Panel::System,
+        Panel::Weather,
+        Panel::Github,
+        Panel::Ai,
+        Panel::Media,
+        Panel::Clocks,
+        Panel::Tray,
+    ];
+    fn make(self) -> Box<dyn View> {
+        match self {
+            Panel::Dashboard => Box::new(dashboard::Dashboard::default()),
+            Panel::Launcher => Box::new(launcher::Launcher::default()),
+            Panel::Calendar => Box::new(calendar::CalendarView::default()),
+            Panel::Todo => Box::new(todo::TodoView::default()),
+            Panel::Notifications => Box::new(notifications::NotificationsView::default()),
+            Panel::Stash => Box::new(stash::StashView::default()),
+            Panel::Layouts => Box::new(layouts::LayoutsView::default()),
+            Panel::Timer => Box::new(timer::TimerView::default()),
+            Panel::Focus => Box::new(focus::FocusView::default()),
+            Panel::Quick => Box::new(quick::QuickView::default()),
+            Panel::Settings => Box::new(settings::SettingsView::default()),
+            Panel::Wallpaper => Box::new(wallpaper::WallpaperView::default()),
+            Panel::System => Box::new(system::SystemView::default()),
+            Panel::Weather => Box::new(weather::WeatherView::default()),
+            Panel::Github => Box::new(github::GithubView::default()),
+            Panel::Ai => Box::new(ai::AiView::default()),
+            Panel::Media => Box::new(media::MediaView::default()),
+            Panel::Clocks => Box::new(clock::ClocksView::default()),
+            Panel::Tray => Box::new(tray::TrayView::default()),
+        }
+    }
+}
+
+/// Coloured light inside a panel: colour (alpha = strength), centre as a fraction, radius.
+pub type Glow = (Color, (f32, f32), f32);
+
+/// A panel or popover.
+pub trait View {
+    /// Desired size. May change at any time; the panel springs to it.
+    fn size(&mut self, ui: &mut Ui, s: &State) -> (f32, f32);
+    /// Draws into `r`, which always has the size just returned.
+    fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State);
+    /// Called each time the panel opens.
+    fn open(&mut self, _ui: &mut Ui, _s: &mut State) {}
+    fn close(&mut self, _s: &mut State) {}
+    fn glow(&self, _s: &State) -> Option<Glow> {
+        None
+    }
+}
+
+/// Something the collapsed island can show.
+pub trait Compact {
+    fn active(&self, s: &State) -> bool;
+    fn width(&mut self, ui: &mut Ui, s: &State) -> f32;
+    /// Height; the clock is as tall as a pill, the rest slightly taller.
+    fn height(&self) -> f32 {
+        40.0
+    }
+    fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State);
+    /// Draws a round badge at the island's right end while something more important is showing.
+    fn badge(&mut self, _ui: &mut Ui, _r: Rect, _s: &State) -> bool {
+        false
+    }
+    /// Panel opened by clicking the island (unless `ui` handled the click).
+    fn target(&self) -> Panel {
+        Panel::Dashboard
+    }
+}
+
+/// Highest priority first. The clock is always active.
+fn activities() -> Vec<Box<dyn Compact>> {
+    vec![
+        Box::new(timer::Ringing),
+        Box::new(notifications::CodeCompact),
+        Box::new(notifications::NoteCompact::default()),
+        Box::new(quick::OsdCompact),
+        Box::new(timer::TimerCompact),
+        Box::new(focus::FocusCompact),
+        Box::new(media::MediaCompact::default()),
+        Box::new(clock::ClockCompact),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Face {
+    Compact(usize),
+    Panel(Panel),
+}
+
+pub struct Island {
+    compact: Vec<Box<dyn Compact>>,
+    panels: HashMap<Panel, Box<dyn View>>,
+    open: Option<Panel>,
+    back: Vec<Panel>,
+    face: Face,
+    prev: Option<Face>,
+    /// Seconds since `face` changed.
+    t: f32,
+    w: Anim,
+    h: Anim,
+    radius: Anim,
+    /// 0 collapsed .. 1 panel
+    wide: Anim,
+    target: (f32, f32),
+    prev_size: (f32, f32),
+    popover: Option<Popover>,
+}
+
+struct Popover {
+    anchor: Rect,
+    view: Box<dyn View>,
+    on: Anim,
+    w: Anim,
+    h: Anim,
+    target: Rect,
+    now: Rect,
+    closing: bool,
+}
+
+const OUT: f32 = 0.10;
+const IN_DELAY: f32 = 0.05;
+const IN: f32 = 0.20;
+
+impl Default for Island {
+    fn default() -> Self {
+        let compact = activities();
+        Island {
+            face: Face::Compact(compact.len() - 1),
+            compact,
+            panels: HashMap::new(),
+            open: None,
+            back: vec![],
+            prev: None,
+            t: 10.0,
+            w: Anim::default(),
+            h: Anim::at(H),
+            radius: Anim::at(H * 0.5),
+            wide: Anim::default(),
+            target: (0.0, 0.0),
+            prev_size: (0.0, 0.0),
+            popover: None,
+        }
+    }
+}
+
+impl Island {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+    pub fn has_popover(&self) -> bool {
+        self.popover.as_ref().is_some_and(|p| !p.closing)
+    }
+    pub fn panel(&self) -> Option<Panel> {
+        self.open
+    }
+
+    pub fn show(&mut self, p: Panel, nested: bool, ui: &mut Ui, s: &mut State) {
+        if self.open == Some(p) {
+            return;
+        }
+        if let Some(old) = self.open {
+            if nested {
+                self.back.retain(|b| *b != p);
+                self.back.push(old);
+            }
+            if let Some(v) = self.panels.get_mut(&old) {
+                v.close(s);
+            }
+        }
+        if !nested {
+            self.back.clear();
+        }
+        self.open = Some(p);
+        ui.clear_focus();
+        let v = self.panels.entry(p).or_insert_with(|| p.make());
+        ui.scope(("panel", p), |ui| v.open(ui, s));
+        ui.repaint();
+    }
+    pub fn close(&mut self, ui: &mut Ui, s: &mut State) {
+        if let Some(old) = self.open.take()
+            && let Some(v) = self.panels.get_mut(&old)
+        {
+            v.close(s);
+        }
+        self.back.clear();
+        ui.clear_focus();
+        ui.repaint();
+    }
+    /// To the panel this one was opened from, or closes.
+    pub fn go_back(&mut self, ui: &mut Ui, s: &mut State) {
+        match self.back.pop() {
+            Some(p) => {
+                let rest = std::mem::take(&mut self.back);
+                self.show(p, false, ui, s);
+                self.back = rest;
+            }
+            None => self.close(ui, s),
+        }
+    }
+    pub fn show_popover(&mut self, anchor: Rect, mut view: Box<dyn View>, ui: &mut Ui, s: &mut State) {
+        view.open(ui, s);
+        let (w, h) = view.size(ui, s);
+        self.popover = Some(Popover { anchor, view, on: Anim::at(0.0), w: Anim::at(w), h: Anim::at(h), target: Rect::default(), now: Rect::default(), closing: false });
+        ui.repaint();
+    }
+    pub fn close_popover(&mut self, ui: &mut Ui) {
+        if let Some(p) = &mut self.popover {
+            p.closing = true;
+            ui.repaint();
+        }
+    }
+
+    /// Resting width, for the bar.
+    pub fn target_w(&self) -> f32 {
+        self.target.0
+    }
+    pub fn targets(&self, s: &State) -> impl Iterator<Item = (Rect, f32)> {
+        let r = rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1);
+        [Some((r, self.radius.target)), self.popover.as_ref().filter(|p| !p.closing).map(|p| (p.target, 16.0))].into_iter().flatten()
+    }
+    fn now(&self, s: &State) -> Rect {
+        rect(s.screen.w * 0.5 - self.w.v * 0.5, TOP, self.w.v, self.h.v)
+    }
+    /// Lowest pixel row in use, logical.
+    pub fn bottom(&self) -> f32 {
+        let p = self.popover.as_ref().map_or(0.0, |p| p.target.bottom().max(p.now.bottom()));
+        (TOP + self.h.v.max(self.target.1)).max(p)
+    }
+
+    pub fn layout(&mut self, ui: &mut Ui, s: &mut State, shapes: &mut Vec<Shape>) {
+        let top = self.compact.iter().position(|c| c.active(s)).unwrap_or(self.compact.len() - 1);
+        s.island_busy = top != self.compact.len() - 1 && self.open != Some(Panel::Dashboard);
+        let face = self.open.map_or(Face::Compact(top), Face::Panel);
+        if face != self.face {
+            self.prev = Some(self.face);
+            self.prev_size = self.target;
+            self.face = face;
+            self.t = 0.0;
+        }
+        let max_h = s.screen.h - TOP - 12.0;
+        let (w, h, radius) = match face {
+            Face::Compact(i) => {
+                let c = &mut self.compact[i];
+                let w = ui.scope(("compact", i), |ui| c.width(ui, s));
+                (w.ceil(), c.height(), c.height() * 0.5)
+            }
+            Face::Panel(p) => {
+                let v = self.panels.entry(p).or_insert_with(|| p.make());
+                let (w, h) = ui.scope(("panel", p), |ui| v.size(ui, s));
+                (w.ceil(), h.ceil().min(max_h), 28.0)
+            }
+        };
+        let first = self.target.0 == 0.0;
+        self.target = (w, h);
+        if first {
+            self.w.jump(w);
+            self.h.jump(h);
+            self.radius.jump(radius);
+            self.t = 10.0;
+        }
+        let dt = ui.dt;
+        self.t += dt;
+        self.w.step(w, Spring::MORPH, dt);
+        self.h.step(h, Spring { response: 0.36, damping: 0.84 }, dt);
+        self.radius.step(radius, Spring::SNAPPY, dt);
+        self.wide.step(matches!(face, Face::Panel(_)) as u8 as f32, Spring::SNAPPY, dt);
+        if !(self.w.settled() && self.h.settled() && self.radius.settled() && self.wide.settled()) || self.t < IN_DELAY + IN + 0.02 {
+            ui.repaint();
+        } else {
+            self.prev = None;
+        }
+        let k = self.wide.v.clamp(0.0, 1.0);
+        let th = ui.theme;
+        let glow = match face {
+            Face::Panel(p) => self.panels.get(&p).and_then(|v| v.glow(s)),
+            _ => None,
+        };
+        let gt = ui.spring("glow", glow.is_some() as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
+        let (gc, ga, gr) = glow.unwrap_or((Color::default(), (0.9, 0.45), 300.0));
+        shapes.insert(
+            0,
+            Shape {
+                rect: self.now(s),
+                radius: self.radius.v,
+                shadow: 0.08 + 0.24 * k,
+                top: th.pill.mix(th.panel_top, k),
+                bottom: th.pill.mix(th.panel_bottom, k),
+                glow: gc.fade(gt),
+                glow_at: ga,
+                glow_radius: gr,
+                border: 0.035 + 0.02 * k,
+                ..Default::default()
+            },
+        );
+        self.layout_popover(ui, s, shapes);
+    }
+
+    fn layout_popover(&mut self, ui: &mut Ui, s: &mut State, shapes: &mut Vec<Shape>) {
+        let Some(p) = &mut self.popover else { return };
+        let (w, h) = ui.scope("popover", |ui| p.view.size(ui, s));
+        p.on.step(!p.closing as u8 as f32, if p.closing { Spring::QUICK } else { Spring::SNAPPY }, ui.dt);
+        p.w.step(w, Spring::SNAPPY, ui.dt);
+        p.h.step(h, Spring::SNAPPY, ui.dt);
+        if !(p.on.settled() && p.w.settled() && p.h.settled()) {
+            ui.repaint();
+        }
+        if p.closing && p.on.v < 0.02 {
+            self.popover = None;
+            return;
+        }
+        let y = p.anchor.bottom().max(TOP + H) + 8.0;
+        let place = |w: f32, h: f32| rect((p.anchor.cx() - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
+        p.target = place(w, h);
+        let k = p.on.v;
+        let full = place(p.w.v, p.h.v);
+        let sc = 0.90 + 0.10 * k;
+        p.now = rect(full.cx() - full.w * sc * 0.5, full.y - (1.0 - k) * 8.0, full.w * sc, full.h * sc);
+        let th = ui.theme;
+        shapes.push(Shape {
+            rect: p.now,
+            radius: 16.0,
+            shadow: 0.40,
+            opacity: k.clamp(0.0, 1.0),
+            top: th.panel_top,
+            bottom: th.panel_top.mix(th.panel_bottom, 0.6),
+            border: 0.06,
+            ..Default::default()
+        });
+    }
+
+    fn draw_face(&mut self, f: Face, ui: &mut Ui, r: Rect, s: &mut State) {
+        match f {
+            Face::Compact(i) => {
+                let live = ui.enabled() && self.open.is_none();
+                let q = ui.scope("island", |ui| ui.interact("bg", r));
+                let c = &mut self.compact[i];
+                let before = ui.cmds.len();
+                ui.scope(("compact", i), |ui| c.ui(ui, r, s));
+                if live && q.clicked && ui.cmds.len() == before {
+                    let p = c.target();
+                    ui.cmd(Cmd::Open(p));
+                }
+                let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
+                for j in i + 1..self.compact.len() {
+                    if self.compact[j].active(s) && self.compact[i].height() > H {
+                        let c = &mut self.compact[j];
+                        if ui.scope(("compact", j), |ui| c.badge(ui, slot, s)) {
+                            break;
+                        }
+                    }
+                }
+            }
+            Face::Panel(p) => {
+                ui.scope("island", |ui| ui.interact("bg", r));
+                if let Some(mut v) = self.panels.remove(&p) {
+                    ui.scope(("panel", p), |ui| v.ui(ui, r, s));
+                    self.panels.insert(p, v);
+                }
+            }
+        }
+    }
+
+    pub fn paint(&mut self, ui: &mut Ui, s: &mut State) {
+        let now = self.now(s);
+        let place = |sz: (f32, f32)| rect(now.cx() - sz.0 * 0.5, TOP, sz.0, sz.1);
+        let moving = self.t < 1.0 || !(self.w.settled() && self.h.settled());
+        let clip = moving.then_some((now, self.radius.v));
+        if let Some(prev) = self.prev
+            && self.t < OUT
+        {
+            let k = 1.0 - self.t / OUT;
+            ui.set_disabled(true);
+            ui.layer(Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, ..Default::default() }, |ui| {
+                self.draw_face(prev, ui, place(self.prev_size), s);
+            });
+            ui.set_disabled(false);
+        }
+        let k = anim::ease_out((self.t - IN_DELAY) / IN);
+        if k > 0.0 {
+            let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: (0.0, (1.0 - k) * 6.0), ..Default::default() };
+            let (face, r) = (self.face, place(self.target));
+            ui.layer(l, |ui| self.draw_face(face, ui, r, s));
+        }
+        if self.open.is_some() && ui.key(vk::ESC) {
+            if self.has_popover() { self.close_popover(ui) } else { self.go_back(ui, s) }
+        }
+        if let Some(mut p) = self.popover.take() {
+            let k = p.on.v.clamp(0.0, 1.0);
+            let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
+            if p.closing {
+                ui.set_disabled(true);
+            }
+            ui.layer(Layer { opacity: k, blur: (1.0 - k) * 6.0, clip: Some((p.now, 16.0)), ..Default::default() }, |ui| {
+                ui.scope("popover", |ui| {
+                    ui.interact("bg", r);
+                    p.view.ui(ui, r, s);
+                });
+            });
+            if p.closing {
+                ui.set_disabled(false);
+            }
+            if !p.closing && ui.key(vk::ESC) {
+                p.closing = true;
+                ui.repaint();
+            }
+            self.popover = Some(p);
+        }
+    }
+
+    /// Closes things when the user presses outside them.
+    pub fn press_outside(&mut self, ui: &mut Ui, s: &mut State, on_bar: bool) {
+        let Some((x, y)) = ui.input.mouse else { return };
+        if self.has_popover() && !self.popover.as_ref().unwrap().target.contains(x, y) {
+            self.close_popover(ui);
+        } else if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
+            self.close(ui, s);
+        }
+    }
+}
+
+/// Standard panel header: back button and title. Cuts it from `r` and returns the space
+/// right of the title for actions.
+pub fn header(ui: &mut Ui, r: &mut Rect, title: &str) -> Rect {
+    let mut h = r.cut_top(30.0);
+    r.cut_top(12.0);
+    let b = h.cut_left(28.0).center(28.0, 28.0);
+    if ui.icon_button("header-back", b.offset(-6.0, 0.0), icons::CHEVRON_LEFT, 12.0, white(0.7)).clicked {
+        ui.input.keys.push(Key { vk: vk::ESC, ctrl: false, shift: false, alt: false });
+        ui.repaint();
+    }
+    let w = ui.text(h, title, T::new(17.0).semibold());
+    h.cut_left(w + 12.0);
+    h
+}
+
+/// Padding inside panels.
+pub const PAD: f32 = 20.0;
