@@ -9,7 +9,7 @@
 //!   live                                            real services instead of sample data
 //!   wait SECS | rest SECS                         (rest also reports what kept drawing during that time)
 //!   move X Y | leave | click X Y | rclick X Y | mclick X Y | dclick X Y
-//!   down X Y | up X Y | wheel NOTCHES | pan X Y DY  (one complete stroke, positive down)
+//!   down X Y | up X Y | wheel NOTCHES | pan X Y DY [DX]  (one stroke, positive down/right)
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
@@ -17,11 +17,12 @@
 //!   cpu 0..1 (next system sample) | apps N | apps flash|open|focus|close|unpin|add ID
 //!   ai full|partial|estimate|desktop|signin          sample limits and Claude connections
 //!   drag file|image|link|text|off | drop PATH[|PATH] | drop text TEXT
+//!   edge top|bottom|left|right | center island|bar|PILL_ID
 //!   style glass|solid | tint 0..1
 //!   tray COUNT                                      (keep that many sample tray icons)
 //!   shot FILE.png [X Y W H] | film PREFIX COUNT FPS | hits
 use crate::app::App;
-use crate::config::Style;
+use crate::config::{Edge, Style};
 use crate::gfx::backdrop::Backdrop;
 use crate::gfx::target::TextureTarget;
 use crate::gfx::{Gfx, Image};
@@ -229,7 +230,8 @@ pub fn run(script: &str) -> Result<()> {
                 sim.step()?;
             }
             "pan" => {
-                sim.app.ui.input.pan = Some(Pan { start: (n[0], n[1]), dy: n[2], swipe_up: Pan::upward(0.0, n[2], n[1] + n[2]) });
+                let s = &sim.app.s;
+                sim.app.ui.input.pan = Some(Pan::new(s.cfg.edge, (s.screen.w, s.screen.h), (n[0], n[1]), (n.get(3).copied().unwrap_or_default(), n[2])));
                 sim.step()?;
             }
             "type" => {
@@ -269,6 +271,21 @@ pub fn run(script: &str) -> Result<()> {
                     OsdKind::Volume
                 };
                 sim.app.s.osd = Some(Osd { kind, value: n.first().copied().unwrap_or(0.5), until: t + 1.6 });
+            }
+            "edge" => {
+                let edge = match a.as_str() {
+                    "top" => Edge::Top,
+                    "bottom" => Edge::Bottom,
+                    "left" => Edge::Left,
+                    "right" => Edge::Right,
+                    _ => bail!("edge top|bottom|left|right"),
+                };
+                crate::config::update(|c| c.edge = edge);
+                sim.step()?;
+            }
+            "center" => {
+                crate::config::update(|c| c.center = a);
+                sim.step()?;
             }
             "style" => crate::config::update(|c| c.style = if a == "solid" { Style::Solid } else { Style::Glass }),
             "tint" => crate::config::update(|c| c.tint = n[0]),

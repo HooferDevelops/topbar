@@ -2,7 +2,7 @@
 mod widgets;
 use super::{Compact, Panel, View};
 use crate::bar::edit::{self, SEP};
-use crate::config::{self, Config, Show, Style};
+use crate::config::{self, Config, Edge, Show, Style};
 use crate::gfx::{Layer, T, icons};
 use crate::platform::{self, hotkey, shell};
 use crate::services::update::{self, Status};
@@ -120,7 +120,11 @@ struct Chip {
     at: (usize, usize),
 }
 
-fn glyph(id: &str, s: &State) -> &'static str {
+fn placement_labels(edge: Edge) -> [&'static str; 3] {
+    if edge.vertical() { ["Top", "Bottom", "Hidden"] } else { ["Left", "Right", "Hidden"] }
+}
+
+pub(crate) fn glyph(id: &str, s: &State) -> &'static str {
     match id {
         "ram" => icons::RAM,
         "cpu" => icons::CPU,
@@ -341,6 +345,46 @@ fn choice(ui: &mut Ui, r: &mut Rect, label: &str, w: f32, items: &[&str], mut se
     let q = row(ui, r, label).right_center(w, 28.0);
     if ui.segmented(label, q, items, &mut sel) {
         config::update(|c| set(c, sel));
+    }
+}
+fn center_options(s: &State) -> Vec<(&str, &str)> {
+    let c = &s.cfg;
+    let mut out = vec![("island", "Island"), ("bar", "Whole bar")];
+    for id in c.left.iter().chain(&c.right).map(String::as_str) {
+        let enabled = match id {
+            "tray" => c.tray,
+            "ai" => c.ai.claude || c.ai.codex,
+            SEP | SPARE => false,
+            _ => crate::services::mods::enabled(c, id),
+        };
+        let label = name(id, s);
+        if enabled && !label.is_empty() && !out.iter().any(|v| v.0 == id) {
+            out.push((id, label));
+        }
+    }
+    out
+}
+fn center_on(ui: &mut Ui, r: &mut Rect, s: &State) {
+    let options = center_options(s);
+    let selected = options.iter().find(|v| v.0 == s.cfg.center).copied().unwrap_or(options[0]);
+    let q = row(ui, r, "Center on");
+    let w = (ui.text_w(selected.1, VALUE) + 44.0).clamp(112.0, 264.0);
+    let b = q.right_center(ui.spring("center-width", w, Spring::SNAPPY), 30.0);
+    let hit = ui.interact("center", b);
+    let th = ui.theme;
+    ui.fill(b, 10.0, th.card.mix(th.card_hover, hit.hover_t).fade(1.0 - 0.25 * hit.press_t));
+    ui.text(rect(b.x + 12.0, b.y, b.w - 42.0, b.h), selected.1, VALUE.color(th.text));
+    ui.icon(b.right_center(30.0, 30.0), icons::CHEVRON_DOWN, 9.0, th.dim);
+    if hit.clicked {
+        let mut items = Vec::new();
+        for (i, (id, label)) in options.into_iter().enumerate() {
+            if i == 2 {
+                items.push(Item::separator());
+            }
+            let key = id.to_owned();
+            items.push(Item::new(glyph(id, s), label, move |_, _| config::update(|c| c.center = key.clone())).checked(id == selected.0));
+        }
+        ui.cmd(Cmd::Popover(b, Menu::new(items).anchored(b)));
     }
 }
 /// Minus, value, plus. Returns -1, 0 or 1.
@@ -599,6 +643,9 @@ impl View for SettingsView {
 pub struct EditCompact;
 
 impl Compact for EditCompact {
+    fn side_height(&self) -> Option<f32> {
+        Some(44.0)
+    }
     fn active(&self, s: &State) -> bool {
         s.edit_bar
     }
@@ -611,14 +658,21 @@ impl Compact for EditCompact {
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         // Keeps clicks beside the buttons from opening a panel.
         ui.interact("edit", r);
-        let mut q = r.inset(4.0);
-        if ui.button("done", q.cut_right(72.0), "Done", true) {
+        let hidden = edit::hidden(&s.cfg, &s.mods);
+        let vertical = s.cfg.edge.vertical();
+        let mut q = if vertical { r.center(48.0, 24.0) } else { r.inset(4.0) };
+        let done = if vertical {
+            let w = ui.spring("done-width", if hidden.is_empty() { 48.0 } else { 24.0 }, Spring::SNAPPY);
+            ui.icon_button("done", q.right_center(w, 24.0), icons::CHECK, 13.0, ui.theme.accent).clicked
+        } else {
+            ui.button("done", q.cut_right(72.0), "Done", true)
+        };
+        if done {
             s.edit_bar = false;
         }
-        let hidden = edit::hidden(&s.cfg, &s.mods);
         if !hidden.is_empty() {
-            let b = q.left_center(26.0, 26.0);
-            if ui.icon_button("add", b, icons::ADD, 12.0, white(0.8)).clicked {
+            let b = q.left_center(q.h, q.h);
+            if ui.icon_button("add", b, icons::ADD, 12.0, ui.theme.text).clicked {
                 let items = hidden
                     .into_iter()
                     .map(|id| {
@@ -677,6 +731,10 @@ impl SettingsView {
                 let n = &["1", "2", "3", "4", "5", "6"][..monitors];
                 choice(ui, r, "Monitor", 44.0 * monitors as f32, n, c.monitor, |c, i| c.monitor = i);
             }
+            const EDGES: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+            let sel = EDGES.iter().position(|&edge| edge == c.edge).unwrap_or(0);
+            choice(ui, r, "Bar position", 264.0, &["Top", "Bottom", "Left", "Right"], sel, |c, i| c.edge = EDGES[i]);
+            center_on(ui, r, s);
             let d = stepper(ui, r, "Scale", &format!("{:.0}%", c.scale * 100.0), 124.0);
             if d != 0 {
                 let v = ((c.scale * 20.0).round() + d as f32) / 20.0;
@@ -692,7 +750,7 @@ impl SettingsView {
                 switch(ui, r, "Hide in fullscreen", c.hide_in_fullscreen, |c, on| c.hide_in_fullscreen = on);
             }
             if c.show != Show::Always || c.hide_in_fullscreen {
-                switch(ui, r, "Swipe or hold at top edge", c.touch_reveal, |c, on| c.touch_reveal = on);
+                switch(ui, r, "Swipe or hold at bar edge", c.touch_reveal, |c, on| c.touch_reveal = on);
             }
         });
         self.card(ui, a, "windows", |_, ui, r| {
@@ -1014,12 +1072,14 @@ impl SettingsView {
 
         let origin = (a.x, a.y);
         let mut places: Vec<(usize, usize, Rect)> = vec![];
-        for (k, (label, g)) in [("Left", "\u{E8E4}"), ("Right", "\u{E8E2}"), ("Hidden", "\u{ED1A}")].into_iter().enumerate() {
+        let arrows = if c.edge.vertical() { [icons::CHEVRON_UP, icons::CHEVRON_DOWN] } else { ["\u{E8E4}", "\u{E8E2}"] };
+        let glyphs = [arrows[0], arrows[1], "\u{ED1A}"];
+        for (k, label) in placement_labels(c.edge).into_iter().enumerate() {
             let f = flow(ui, &rows[k], a.w - 28.0);
             let h = lines(&f);
             let top = a.y;
             self.card(ui, a, ["left", "right", "hidden"][k], |v, ui, r| {
-                caption(ui, r, g, label);
+                caption(ui, r, glyphs[k], label);
                 v.chip_rows[k] = r.cut_top(h);
                 r.cut_top(6.0);
             });
@@ -1360,6 +1420,29 @@ fn chip(ui: &mut Ui, r: Rect, id: &str, hover: f32, lift: f32, dim: bool, s: &St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centering_offers_each_enabled_pill_in_bar_order() {
+        let cfg = Config {
+            left: vec!["ram".into(), SEP.into(), "apps".into()],
+            right: vec!["apps".into(), "missing".into(), "quick".into(), "tray".into()],
+            tray: false,
+            ..Default::default()
+        };
+        let s = State::empty(cfg.into());
+        assert_eq!(center_options(&s), [("island", "Island"), ("bar", "Whole bar"), ("ram", "Memory"), ("apps", "Apps"), ("quick", "Quick settings")]);
+    }
+
+    #[test]
+    fn centering_uses_widget_names_and_skips_disabled_widgets() {
+        let id = "mod.vitals";
+        let mut s = State::empty(Config { left: vec![id.into()], right: vec![], ..Default::default() }.into());
+        let widget = serde_json::from_str::<crate::services::mods::Widget>(include_str!("../../examples/mods/vitals.json")).unwrap();
+        s.mods.insert(id.into(), widget.into());
+        assert_eq!(center_options(&s), [("island", "Island"), ("bar", "Whole bar"), (id, "Vitals")]);
+        std::sync::Arc::make_mut(&mut s.cfg).widgets.entry(id.into()).or_default().disabled = true;
+        assert_eq!(center_options(&s), [("island", "Island"), ("bar", "Whole bar")]);
+    }
 
     #[test]
     fn colours() {

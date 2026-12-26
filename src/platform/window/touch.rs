@@ -1,6 +1,7 @@
 //! The hidden bar needs a touch target of its own. The visible bar keeps Windows'
 //! normal tap, press-and-hold and drag handling, with vertical pans for lists.
-use super::{P, create};
+use super::{P, appbar, create};
+use crate::config::Edge as Dock;
 use crate::ui;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -32,7 +33,7 @@ pub(super) fn from_touch() -> bool {
 #[derive(Default)]
 pub(super) struct Edge {
     hwnd: Option<HWND>,
-    strip: Option<RECT>,
+    strip: Option<(RECT, Dock)>,
     gap: Option<i32>,
 }
 
@@ -50,8 +51,8 @@ impl Edge {
         Ok(h)
     }
 
-    pub fn position(&mut self, monitor: RECT, dpi: f32, enabled: bool) {
-        P.with_borrow_mut(|p| p.swipe = Swipe { dpi, ..Default::default() });
+    pub fn position(&mut self, monitor: RECT, dpi: f32, enabled: bool, edge: Dock) {
+        P.with_borrow_mut(|p| p.swipe = Swipe { dpi, edge, ..Default::default() });
         let devices = if enabled { unsafe { GetSystemMetrics(SM_DIGITIZER) as u32 } } else { 0 };
         if devices & NID_READY == 0 || devices & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH) == 0 {
             self.strip = None;
@@ -61,37 +62,39 @@ impl Edge {
             return;
         }
         let Ok(h) = self.window() else { return };
-        let height = (STRIP * dpi).ceil() as i32;
-        self.strip = Some(RECT { bottom: monitor.top + height, ..monitor });
+        let r = appbar::strip(monitor, (STRIP * dpi).ceil() as i32, edge);
+        self.strip = Some((r, edge));
         if self.gap.take().is_some() {
             unsafe { SetWindowRgn(h, None, false) };
         }
         self.pass_mouse(super::reveal::pointer());
         let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
-        let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), monitor.left, monitor.top, monitor.right - monitor.left, height, flags) };
+        let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags) };
     }
 
     /// HTTRANSPARENT only guarantees pass-through within a thread. Leave the area
     /// around a real mouse completely outside our window for other apps' title bars.
     pub fn pass_mouse(&mut self, pointer: Option<(i32, i32)>) {
-        let (Some(h), Some(r)) = (self.hwnd, self.strip) else { return };
-        let height = r.bottom - r.top;
-        let near = pointer.filter(|&(x, y)| (r.left..r.right).contains(&x) && (r.top..r.bottom + height).contains(&y));
-        let Some((x, _)) = near else {
+        let (Some(hwnd), Some((r, edge))) = (self.hwnd, self.strip) else { return };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let thickness = if edge.vertical() { w } else { h };
+        let near = appbar::strip(r, thickness * 2, edge);
+        let Some((x, y)) = pointer.filter(|&(x, y)| (near.left..near.right).contains(&x) && (near.top..near.bottom).contains(&y)) else {
             if self.gap.take().is_some() {
-                unsafe { SetWindowRgn(h, None, false) };
+                unsafe { SetWindowRgn(hwnd, None, false) };
             }
             return;
         };
-        let x = x - r.left;
-        if self.gap.is_some_and(|old| (x - old).abs() < height * 2) {
+        let pos = if edge.vertical() { y - r.top } else { x - r.left };
+        if self.gap.is_some_and(|old| (pos - old).abs() < thickness * 2) {
             return;
         }
         unsafe {
-            let region = CreateRectRgn(0, 0, r.right - r.left, height);
-            let gap = CreateRectRgn(x - height * 4, 0, x + height * 4, height);
-            if CombineRgn(Some(region), Some(region), Some(gap), RGN_DIFF) != RGN_ERROR && SetWindowRgn(h, Some(region), false) != 0 {
-                self.gap = Some(x);
+            let region = CreateRectRgn(0, 0, w, h);
+            let (a, b) = (pos - thickness * 4, pos + thickness * 4);
+            let gap = if edge.vertical() { CreateRectRgn(0, a, w, b) } else { CreateRectRgn(a, 0, b, h) };
+            if CombineRgn(Some(region), Some(region), Some(gap), RGN_DIFF) != RGN_ERROR && SetWindowRgn(hwnd, Some(region), false) != 0 {
+                self.gap = Some(pos);
             } else {
                 let _ = DeleteObject(region.into());
             }
@@ -140,6 +143,7 @@ unsafe extern "system" fn edge_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 #[derive(Default)]
 pub(super) struct Swipe {
     dpi: f32,
+    edge: Dock,
     start: Option<TOUCHINPUT>,
     hold: Option<Instant>,
 }
@@ -161,13 +165,14 @@ impl Swipe {
             return false;
         }
         // TOUCHINPUT coordinates are hundredths of a physical screen pixel.
-        let dx = point.x.abs_diff(start.x) as f32 / (100.0 * self.dpi);
+        let dx = (point.x as f32 - start.x as f32) / (100.0 * self.dpi);
         let dy = (point.y as f32 - start.y as f32) / (100.0 * self.dpi);
-        if dx > SLOP || dy.abs() > SLOP {
+        let (along, inward) = ui::Pan::motion(self.edge, (dx, dy));
+        if along.abs() > SLOP || inward.abs() > SLOP {
             self.hold = None;
         }
-        let reveal = (dy >= PULL && dy >= dx) || self.held(now);
-        if reveal || flags.contains(TOUCHEVENTF_UP) || (dx > PULL && dx > dy) || dy < -SLOP {
+        let reveal = (inward >= PULL && inward >= along.abs()) || self.held(now);
+        if reveal || flags.contains(TOUCHEVENTF_UP) || (along.abs() > PULL && along.abs() > inward) || inward < -SLOP {
             self.start = None;
         }
         reveal
@@ -178,12 +183,14 @@ impl Swipe {
     }
 }
 
-pub(super) fn enable_pan(h: HWND) {
+pub(super) fn enable_pan(h: HWND, edge: Dock) {
     // WinUser.h gesture configuration flags aren't exported by windows-rs.
     const GC_PAN: u32 = 1;
     const GC_PAN_WITH_SINGLE_FINGER_VERTICALLY: u32 = 2;
     const GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY: u32 = 4;
-    let pan = GESTURECONFIG { dwID: GID_PAN, dwWant: GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY, dwBlock: GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY };
+    let horizontal = GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY;
+    let (want, block) = if edge.vertical() { (horizontal, 0) } else { (0, horizontal) };
+    let pan = GESTURECONFIG { dwID: GID_PAN, dwWant: GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY | want, dwBlock: block };
     let _ = unsafe { SetGestureConfig(h, 0, &[pan], size_of::<GESTURECONFIG>() as u32) };
 }
 
@@ -238,11 +245,17 @@ impl PanTracker {
         self.last = (!self.ended).then_some(y);
     }
 
-    pub fn take(&mut self, (x, y): (i32, i32), scale: f32, dpi: f32) -> Option<ui::Pan> {
+    pub fn take(&mut self, mon: RECT, scale: f32, dpi: f32, edge: Dock) -> Option<ui::Pan> {
         let dy = std::mem::take(&mut self.delta);
-        let swipe_up = std::mem::take(&mut self.ended)
-            && ui::Pan::upward((self.finger.0 - self.origin.0) as f32 / dpi, (self.finger.1 - self.origin.1) as f32 / dpi, (self.finger.1 - y) as f32 / dpi);
-        (dy != 0 || swipe_up).then(|| ui::Pan { start: ((self.origin.0 - x) as f32 / scale, (self.origin.1 - y) as f32 / scale), dy: dy as f32 / scale, swipe_up })
+        let start = |k: f32| ((self.origin.0 - mon.left) as f32 / k, (self.origin.1 - mon.top) as f32 / k);
+        let swipe_out = std::mem::take(&mut self.ended)
+            && ui::Pan::outward(
+                edge,
+                ((mon.right - mon.left) as f32 / dpi, (mon.bottom - mon.top) as f32 / dpi),
+                start(dpi),
+                ((self.finger.0 - self.origin.0) as f32 / dpi, (self.finger.1 - self.origin.1) as f32 / dpi),
+            );
+        (dy != 0 || swipe_out).then(|| ui::Pan { start: start(scale), dy: dy as f32 / scale, swipe_out })
     }
 }
 
@@ -261,27 +274,35 @@ mod tests {
             assert!(IsTouchWindow(h, None).as_bool());
             assert!(!IsWindowVisible(h).as_bool());
             assert_eq!(SendMessageW(h, WM_NCHITTEST, None, None).0, HTTRANSPARENT as isize);
-            edge.strip = Some(RECT { left: -1600, top: -900, right: 0, bottom: -882 });
-            edge.pass_mouse(Some((-1200, -895)));
-            let r = CreateRectRgn(0, 0, 0, 0);
-            let result = GetWindowRgn(h, r);
-            let hit = |x| PtInRegion(r, x, 5).as_bool();
-            let hits = (hit(240), hit(400), hit(560));
-            let _ = DeleteObject(r.into());
-            assert_ne!(result, RGN_ERROR);
-            assert_eq!(hits, (true, false, true));
-            edge.pass_mouse(None);
-            assert!(edge.gap.is_none());
+            let mon = RECT { left: -1600, top: -900, right: 0, bottom: 0 };
+            for side in [Dock::Top, Dock::Bottom, Dock::Left, Dock::Right] {
+                let strip = appbar::strip(mon, 18, side);
+                edge.strip = Some((strip, side));
+                let point = |v| if side.vertical() { (5, v) } else { (v, 5) };
+                let (x, y) = point(400);
+                edge.pass_mouse(Some((strip.left + x, strip.top + y)));
+                let r = CreateRectRgn(0, 0, 0, 0);
+                let result = GetWindowRgn(h, r);
+                let hits = [240, 400, 560].map(point).map(|(x, y)| PtInRegion(r, x, y).as_bool());
+                let _ = DeleteObject(r.into());
+                assert_ne!(result, RGN_ERROR);
+                assert_eq!(hits, [true, false, true]);
+                edge.pass_mouse(None);
+                assert!(edge.gap.is_none());
+            }
             drop(edge);
             assert!(!IsWindow(Some(h)).as_bool());
 
             let input = create(w!("TopbarTestPan"), Some(super::super::input_proc), WS_EX_NOACTIVATE)?;
-            enable_pan(input);
-            let mut pan = GESTURECONFIG { dwID: GID_PAN, ..Default::default() };
-            let result = GetGestureConfig(input, 0, 0, &1, &mut pan, size_of::<GESTURECONFIG>() as u32);
+            let results = [Dock::Top, Dock::Left, Dock::Bottom].map(|side| {
+                enable_pan(input, side);
+                let mut pan = GESTURECONFIG { dwID: GID_PAN, ..Default::default() };
+                GetGestureConfig(input, 0, 0, &1, &mut pan, size_of::<GESTURECONFIG>() as u32).map(|()| pan.dwWant & 7)
+            });
             DestroyWindow(input)?;
-            result?;
-            assert_eq!(pan.dwWant & 7, 3);
+            for (result, expected) in results.into_iter().zip([3, 7, 3]) {
+                assert_eq!(result?, expected);
+            }
         }
         Ok(())
     }
@@ -299,6 +320,27 @@ mod tests {
         assert!(!swipe.held(t + HOLD));
         assert!(swipe.contact(&finger(TOUCHEVENTF_MOVE, -811, -964), t + Duration::from_secs(3)));
         assert!(!swipe.contact(&finger(TOUCHEVENTF_UP, -810, -900), t + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn touch_reveals_inward_and_dismisses_outward_at_every_edge() {
+        let t = Instant::now();
+        let mon = RECT { left: -900, top: -600, right: 0, bottom: 0 };
+        for (edge, x, y, dx, dy) in [(Dock::Top, -450, -597, 0, 36), (Dock::Bottom, -450, -3, 0, -36), (Dock::Left, -897, -300, 36, 0), (Dock::Right, -3, -300, -36, 0)] {
+            let mut swipe = Swipe { dpi: 1.5, edge, ..Default::default() };
+            assert!(!swipe.contact(&finger(TOUCHEVENTF_DOWN, x, y), t));
+            assert!(!swipe.contact(&finger(TOUCHEVENTF_UP, x - dx, y - dy), t));
+            assert!(!swipe.contact(&finger(TOUCHEVENTF_DOWN, x, y), t));
+            assert!(swipe.contact(&finger(TOUCHEVENTF_UP, x + dx, y + dy), t));
+
+            // A short stroke to within 4 display units of the bezel.
+            let g = |x, y, flags| GESTUREINFO { ptsLocation: POINTS { x: x as i16, y: y as i16 }, dwFlags: flags, ..Default::default() };
+            let mut pan = PanTracker::default();
+            pan.update(&g(x + dx / 3, y + dy / 3, GF_BEGIN));
+            pan.update(&g(x, y, GF_END));
+            assert!(pan.take(mon, 2.0, 1.5, edge).is_some_and(|p| p.swipe_out));
+            assert_eq!(pan.take(mon, 2.0, 1.5, edge), None);
+        }
     }
 
     #[test]
@@ -339,10 +381,11 @@ mod tests {
         p.update(&g(-1200, -600, GF_BEGIN));
         p.update(&g(-1210, -660, 0));
         p.update(&g(-1250, -690, 0));
-        assert_eq!(p.take((-1500, -900), 1.5, 1.5), Some(ui::Pan { start: (200.0, 200.0), dy: -60.0, swipe_up: false }));
-        assert_eq!(p.take((-1500, -900), 1.5, 1.5), None);
+        let mon = RECT { left: -1500, top: -900, right: 0, bottom: 0 };
+        assert_eq!(p.take(mon, 1.5, 1.5, Dock::Top), Some(ui::Pan { start: (200.0, 200.0), dy: -60.0, swipe_out: false }));
+        assert_eq!(p.take(mon, 1.5, 1.5, Dock::Top), None);
         p.update(&g(-1250, -675, GF_END));
-        assert_eq!(p.take((-1500, -900), 1.5, 1.5), Some(ui::Pan { start: (200.0, 200.0), dy: 10.0, swipe_up: true }));
+        assert_eq!(p.take(mon, 1.5, 1.5, Dock::Top), Some(ui::Pan { start: (200.0, 200.0), dy: 10.0, swipe_out: true }));
     }
 
     #[test]
@@ -352,10 +395,10 @@ mod tests {
         let g = |y, flags| GESTUREINFO { ptsLocation: POINTS { x: -197, y }, dwFlags: flags, dwInstanceID: 9, ..Default::default() };
         p.update(&g(-564, GF_BEGIN));
         p.update(&g(-572, 0));
-        let take = |p: &mut PanTracker| p.take((-400, -576), 2.0, 1.5);
-        assert_eq!(take(&mut p), Some(ui::Pan { start: (100.0, 11.0), dy: -4.0, swipe_up: false }));
+        let take = |p: &mut PanTracker| p.take(RECT { left: -400, top: -576, right: 0, bottom: 0 }, 2.0, 1.5, Dock::Top);
+        assert_eq!(take(&mut p), Some(ui::Pan { start: (100.0, 11.0), dy: -4.0, swipe_out: false }));
         p.update(&g(-572, GF_END));
-        assert_eq!(take(&mut p), Some(ui::Pan { start: (100.0, 11.0), dy: 0.0, swipe_up: true }));
+        assert_eq!(take(&mut p), Some(ui::Pan { start: (100.0, 11.0), dy: 0.0, swipe_out: true }));
         assert_eq!(take(&mut p), None);
     }
 
@@ -365,7 +408,7 @@ mod tests {
             let mut p = PanTracker::default();
             p.update(&GESTUREINFO { ptsLocation: POINTS { x: 100, y: 28 }, dwFlags: GF_BEGIN, ..Default::default() });
             p.update(&GESTUREINFO { ptsLocation: POINTS { x, y }, dwFlags: GF_END | flags, ..Default::default() });
-            assert!(p.take((0, 0), 1.0, 1.0).is_some_and(|pan| !pan.swipe_up));
+            assert!(p.take(RECT { left: 0, top: 0, right: 800, bottom: 600 }, 1.0, 1.0, Dock::Top).is_some_and(|pan| !pan.swipe_out));
         }
     }
 }

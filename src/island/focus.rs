@@ -1,4 +1,4 @@
-use super::timer::{badge_room, next_digit, ring, round};
+use super::timer::{badge_room, compact_parts, next_digit, ring, round, side_time};
 use super::{Compact, Glow, Panel, View, header};
 use crate::config::{self, FocusCfg};
 use crate::gfx::{Layer, T, icons};
@@ -64,6 +64,9 @@ impl Compact for FocusCompact {
     fn active(&self, s: &State) -> bool {
         s.focus.session.is_some() || since_done(s).is_some()
     }
+    fn side_height(&self) -> Option<f32> {
+        Some(80.0)
+    }
     fn target(&self) -> Panel {
         Panel::Focus
     }
@@ -78,10 +81,8 @@ impl Compact for FocusCompact {
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let now = s.now;
-        let mut q = r.inset_xy(7.0, 0.0);
-        let b = q.cut_left(26.0).center(26.0, 26.0);
-        q.cut_left(10.0);
-        let end = badge_room(s, false) - 7.0;
+        let side = s.cfg.edge.vertical();
+        let (b, mut q) = compact_parts(r, side);
         let Some(ses) = s.focus.session.clone() else {
             let Some(age) = since_done(s) else { return };
             let c = ui.theme.good;
@@ -89,7 +90,12 @@ impl Compact for FocusCompact {
             let k = ui.spring_from("done", 0.2, 1.0, Spring::BOUNCY);
             ui.circle(b.cx(), b.cy(), 13.0 * k, c);
             ui.icon(b, icons::CHECK, 13.0 * k, black(0.75));
-            ui.rolling_text("today", q, &hm(s.focus.minutes(now.date_naive(), now)), TIME);
+            let today = hm(s.focus.minutes(now.date_naive(), now));
+            if side {
+                side_time(ui, q, &today, 0.0);
+            } else {
+                ui.rolling_text("today", q, &today, TIME);
+            }
             ui.repaint_after((DONE - age) as f64 + 0.01);
             return;
         };
@@ -105,20 +111,26 @@ impl Compact for FocusCompact {
         }
         let left = ses.left(now);
         let dim = ui.toggle_t("dim", paused);
-        let w = ui.rolling_text("time", q, &clock(left), TIME.color(white(0.95 - 0.35 * dim)));
-        q.cut_left(w + 12.0);
-        q.cut_right(end);
+        if side {
+            side_time(ui, q.cut_top(19.0), &clock(left), dim);
+        } else {
+            let w = ui.rolling_text("time", q, &clock(left), TIME.color(white(0.95 - 0.35 * dim)));
+            q.cut_left(w + 12.0);
+            q.cut_right(badge_room(s, false) - 7.0);
+        }
         let t = ui.toggle_t("intro", intro > 0.0);
         let rounds = s.cfg.focus.rounds.max(1);
+        let label = if side { T::new(11.0).semibold().center() } else { TIME };
         ui.layer(Layer { opacity: 1.0 - t, blur: t * 4.0, ..Default::default() }, |ui| {
-            if rounds > MAX_PIPS {
-                ui.text(q, &format!("{}/{rounds}", ses.round), TIME.weight(500).dim());
+            if rounds > MAX_PIPS || (side && rounds > 4) {
+                ui.text(q, &format!("{}/{rounds}", ses.round), label.weight(500).dim());
             } else {
-                pips(ui, q.x + 2.0, q.cy(), ses.round, ses.on_break, rounds, c);
+                let x = if side { q.cx() - rounds_w(ui, s) * 0.5 } else { q.x + 2.0 };
+                pips(ui, x, q.cy(), ses.round, ses.on_break, rounds, c);
             }
         });
         ui.layer(Layer { opacity: t, blur: (1.0 - t) * 4.0, ..Default::default() }, |ui| {
-            ui.text(q, name, TIME.color(c));
+            ui.text(q, name, label.color(c));
         });
         if !paused {
             ui.repaint_after(next_digit(left));
@@ -141,7 +153,8 @@ impl Compact for FocusCompact {
 fn wash(ui: &mut Ui, r: Rect, c: Color, t: f32) {
     if t < 1.0 {
         let k = anim::ease_out(t);
-        ui.fill_radial(r, r.h * 0.5, (r.x + 20.0, r.cy()), 30.0 + r.w * 1.2 * k, c.alpha(0.42 * (1.0 - t)), c.alpha(0.0));
+        let center = if r.h > r.w { (r.cx(), r.y + 23.0) } else { (r.x + 20.0, r.cy()) };
+        ui.fill_radial(r, r.h.min(r.w) * 0.5, center, 30.0 + r.w.max(r.h) * 1.2 * k, c.alpha(0.42 * (1.0 - t)), c.alpha(0.0));
         ui.repaint();
     }
 }

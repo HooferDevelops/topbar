@@ -1,3 +1,5 @@
+use crate::config::Edge;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Key {
     pub vk: u16,
@@ -11,13 +13,35 @@ pub struct Pan {
     pub start: (f32, f32),
     /// Vertical travel this frame, in logical units.
     pub dy: f32,
-    pub swipe_up: bool,
+    pub swipe_out: bool,
 }
 
 impl Pan {
+    /// One complete gesture, as supplied by the simulator.
+    pub fn new(edge: Edge, size: (f32, f32), start: (f32, f32), delta: (f32, f32)) -> Self {
+        Self { start, dy: delta.1, swipe_out: Self::outward(edge, size, start, delta) }
+    }
+
+    /// Motion along the bar and into the display, respectively.
+    pub fn motion(edge: Edge, (dx, dy): (f32, f32)) -> (f32, f32) {
+        match edge {
+            Edge::Top => (dx, dy),
+            Edge::Bottom => (dx, -dy),
+            Edge::Left => (dy, dx),
+            Edge::Right => (dy, -dx),
+        }
+    }
+
     /// Only a completed stroke counts. A short swipe can run out of room at the bezel.
-    pub fn upward(dx: f32, dy: f32, end_y: f32) -> bool {
-        -dy >= dx.abs() && (dy <= -16.0 || (dy <= -8.0 && end_y <= 4.0))
+    pub fn outward(edge: Edge, (w, h): (f32, f32), (x, y): (f32, f32), delta: (f32, f32)) -> bool {
+        let (along, inward) = Self::motion(edge, delta);
+        let from = match edge {
+            Edge::Top => y,
+            Edge::Bottom => h - y,
+            Edge::Left => x,
+            Edge::Right => w - x,
+        };
+        -inward >= along.abs() && (inward <= -16.0 || (inward <= -8.0 && from + inward <= 4.0))
     }
 }
 

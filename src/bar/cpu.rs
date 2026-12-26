@@ -54,6 +54,9 @@ pub fn smooth(p: &[(f32, f32)]) -> Vec<(f32, f32)> {
 
 impl Pill for Cpu {
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
+        if s.cfg.edge.vertical() {
+            return super::SIDE_W;
+        }
         12.0 + 16.0 + 8.0 + ui.text_w(&format!("{:.0}%", s.sys.cpu * 100.0), VAL) + 7.0 + 30.0 + 13.0
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
@@ -62,6 +65,9 @@ impl Pill for Cpu {
             ui.cmd(Cmd::Toggle(Panel::System));
         }
         super::ram::hover(ui, r, q);
+        if r.w <= super::ram::COMPACT {
+            return super::ram::compact(ui, r, icons::CPU, s.sys.cpu);
+        }
         let mut r = r.inset_xy(12.0, 0.0);
         let i = r.cut_left(16.0).center(16.0, 16.0);
         ui.symbol(i, icons::CPU, 16.0, 1.0);

@@ -12,9 +12,10 @@ struct Shape {
 cbuffer C : register(b0) {
     float4 view;   // w h count scale
     float4 bounds; // x0 y0 x1 y1 (px)
-    float4 edge;   // left/right fade, bottom excluding island (px), 0
-    float4 glass;  // amount, tint, px drawn below the place on screen, 0
-    float4 texel;  // of the screen
+    float4 edge;   // start/end fade (px), vertical, 0
+    float4 glass;  // amount, tint, surface origin on screen (px)
+    float4 texel;  // screen texel, crop offset (px)
+    float4 others; // bounds excluding the island (px)
     Shape s[40];
 };
 // The screen behind, sharp and in three blurred sizes.
@@ -93,7 +94,7 @@ float3 refract_(float2 p, float d, float2 n, float half_, float3 colour) {
     float big = smoothstep(24 * sc, 110 * sc, half_);
     float rim = min(half_, lerp(15, 44, big) * sc);
     float x = saturate(-d / rim);
-    float2 at = p - float2(0, glass.z);
+    float2 at = p + glass.zw;
     float blur = lerp(1.6, 3, big);
     blur = lerp(blur, lerp(0.8, 1.6, big), smoothstep(0, 1, 1 - x));
     float3 c;
@@ -127,10 +128,10 @@ float3 refract_(float2 p, float d, float2 n, float half_, float3 colour) {
 float4 ps(float4 pos : SV_Position) : SV_Target {
     float2 p = pos.xy;
     int n = (int)view.z;
-    // Below the pills only the island can contribute. Skip the empty sides of tall panels.
-    [branch] if (p.y > edge.z) {
+    // Beyond the pills only the island can contribute. Skip the empty corners.
+    [branch] if (any(p < others.xy) || any(p > others.zw)) {
         float4 r = s[0].rect;
-        if (p.x < r.x - s[0].sizes.y || p.x > r.x + r.z + s[0].sizes.y) return 0;
+        if (any(p < r.xy - s[0].sizes.y) || any(p > r.xy + r.zw + s[0].sizes.y)) return 0;
         n = 1;
     }
     float shadow = 0;
@@ -187,12 +188,13 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         float2 dir = d.yz / max(length(d.yz), 1e-4);
         plain = lerp(plain, refract_(p, d.x, dir, half_, col), glass.x);
     }
-    float noise = frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    float noise = frac(sin(dot(p + texel.zw, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
     col = saturate(plain + noise / 255.0);
     float ca = cov * alpha;
     float sa = shadow * (1 - ca);
     float fade = 1;
-    if (edge.x > 0) fade *= smoothstep(0, edge.x, p.x);
-    if (edge.y > 0) fade *= smoothstep(0, edge.y, view.x - p.x);
+    float2 along = edge.z > 0 ? float2(p.y, view.y) : float2(p.x, view.x);
+    if (edge.x > 0) fade *= smoothstep(0, edge.x, along.x);
+    if (edge.y > 0) fade *= smoothstep(0, edge.y, along.y - along.x);
     return float4(col * ca, ca + sa) * fade;
 }

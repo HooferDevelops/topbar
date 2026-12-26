@@ -1,6 +1,6 @@
 //! The icons programs have asked for, and what to tell them when they are clicked. No system calls.
-use super::Click;
 use super::wire::{Nid, Op};
+use super::{Click, IconPosition};
 use crate::gfx::Image;
 use std::time::{Duration, Instant};
 use windows::core::GUID;
@@ -45,8 +45,8 @@ pub struct Entry {
     state: u32,
     /// Has had an image at some point. Programs that blink swap it for nothing.
     drawn: bool,
-    /// Last pointer contact in the bar: when, and the screen position under the icon.
-    pub touched: Option<(Instant, (i32, i32))>,
+    /// Last contact in the bar and where the icon was.
+    pub touched: Option<(Instant, IconPosition)>,
     /// The program was last used from the bar, not from Explorer.
     pub ours: bool,
 }
@@ -221,13 +221,13 @@ impl Table {
     /// Answers a position query for an icon that is being used from the bar; otherwise
     /// Explorer knows better.
     pub fn place(&self, q: &super::wire::Query, now: Instant) -> Option<u32> {
-        const R: i32 = 12;
         let e = &self.items[self.find(q.hwnd, q.uid, q.guid)?];
-        let (when, (x, y)) = e.touched?;
+        let (when, at) = e.touched?;
         if now.saturating_duration_since(when) > Duration::from_secs(10) {
             return None;
         }
-        Some(if q.size { pack(R * 2, R * 2) } else { pack(x - R, y - R * 2) })
+        let (a, b) = if q.size { at.size } else { at.origin };
+        Some(pack(a, b))
     }
 }
 
@@ -388,9 +388,9 @@ mod tests {
         let now = Instant::now();
         let q = |size| Query { size, hwnd: 0x1234, uid: 1, guid: None };
         assert_eq!(t.place(&q(true), now), None);
-        t.items[0].touched = Some((now, (1000, 40)));
-        assert_eq!(t.place(&q(false), now), Some(pack(988, 16)));
-        assert_eq!(t.place(&q(true), now), Some(pack(24, 24)));
+        t.items[0].touched = Some((now, IconPosition { anchor: (-300, 180), origin: (-300, 162), size: (36, 36) }));
+        assert_eq!(t.place(&q(false), now), Some(pack(-300, 162)));
+        assert_eq!(t.place(&q(true), now), Some(pack(36, 36)));
         assert_eq!(t.place(&q(true), now + Duration::from_secs(11)), None);
     }
 }

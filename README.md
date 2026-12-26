@@ -2,7 +2,7 @@
 
 **[Download Topbar for Windows 11 (x64)](https://win-topbar.hoofer.dev/topbar.exe)**
 
-A top bar for Windows that can stand in for the taskbar: status pills on both sides, and an island in the middle that opens into panels. Written in Rust on Direct2D and DirectComposition, without a web view.
+A Windows taskbar replacement that docks to any edge of the screen. Status pills sit on either side of an island that opens into panels. Written in Rust on Direct2D and DirectComposition, without a web view.
 
 ![Topbar with the launcher calculating 18% of 240](assets/screenshots/launcher.png)
 
@@ -30,10 +30,14 @@ Use **Settings → About** to turn off automatic updates or check now. When a re
 
 ## Use
 
+In **Settings → General**, choose **Bar position** to dock at the top, bottom, left or right. Sidebars stack the two groups above and below the island. Panels open toward the desktop.
+
+Use **Center on** to keep the **Island**, the **Whole bar** or a particular pill in the middle. Choose **Apps** to center the Windows logo and app icons together. If space is tight, the bar uses compact pills and shifts just enough to keep the controls in reach. When a selected pill is hidden, the island takes its place until the pill returns.
+
 | | |
 |---|---|
-| Swipe down from the top edge or hold there briefly | Reveal Topbar on its display |
-| Swipe up on a pill, the island or a panel header | Close open panels and menus, then hide the bar unless pinned |
+| Swipe inward from the selected edge or hold there briefly | Reveal Topbar on its display |
+| Swipe toward the edge on a pill, the island or a panel header | Close open panels and menus, then hide the bar unless pinned |
 | Slide a finger up or down in a list | Scroll |
 | Tap or click the island | Dashboard, or whatever is playing, ringing or running |
 | Tap or click a pill | Its panel |
@@ -44,11 +48,11 @@ Use **Settings → About** to turn off automatic updates or check now. When a re
 | `Up` `Down` `Enter` | Move through lists and menus |
 | `Ctrl+Enter` in the launcher | Run as administrator |
 
-On a touchscreen, start at the top edge, away from the mouse pointer. A short downward swipe works at any speed. Lift your finger, then tap a control. The bar stays visible for at least five seconds and follows longer Windows notification timeouts. Each touch gives you more time.
+On a touchscreen, start at the selected edge, away from the mouse pointer. A short swipe inward works at any speed. Lift your finger, then tap a control. The bar stays visible for at least five seconds and follows longer Windows notification timeouts. Each touch gives you more time.
 
-Swipe up to dismiss the bar immediately. In **Auto** mode this also works on a clear desktop when touch reveal is enabled. In **Always** mode the panels close and the bar stays visible, except when set to hide in fullscreen. Swipes that start in a scrollable list keep scrolling that list.
+Swipe back toward the edge to dismiss the bar immediately. In **Auto** mode this also works on a clear desktop when touch reveal is enabled. In **Always** mode the panels close and the bar stays visible, except when set to hide in fullscreen. Swipes that start in a scrollable list keep scrolling that list.
 
-Under **Settings → General**, turn off **Swipe or hold at top edge** to leave the edge free for other apps. To keep the bar in reach without a gesture, set **Show bar** to **Always** and turn off **Hide in fullscreen**.
+Under **Settings → General**, turn off **Swipe or hold at bar edge** to leave the edge free for other apps. To keep the bar in reach without a gesture, set **Show bar** to **Always** and turn off **Hide in fullscreen**.
 
 *Edit bar*: drag pills to reorder them or to move them across, `x` hides one, `+` brings one back. The same can be done under Settings, Bar.
 
@@ -124,8 +128,10 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 
 | Key | Default | |
 |---|---|---|
-| `left` | `["ram", "cpu", "ai", "\|", "status"]` | Pills left of the island, outermost first; `"\|"` is a gap |
-| `right` | `["apps", "\|", "wallpaper", "github", "clocks", "\|", "tray", "quick"]` | Pills right of the island, innermost first |
+| `edge` | `"top"` | `"top"`, `"bottom"`, `"left"` or `"right"` |
+| `center` | `"island"` | `"island"`, `"bar"` for the visible group as a whole, or a pill ID such as `"apps"` |
+| `left` | `["ram", "cpu", "ai", "\|", "status"]` | Pills left of or above the island, outermost first. `"\|"` is a gap |
+| `right` | `["apps", "\|", "wallpaper", "github", "clocks", "\|", "tray", "quick"]` | Pills right of or below the island, innermost first |
 | `font` | `""` | Font family; empty is Segoe UI |
 | `scale` | `1.0` | 0.5 to 3, on top of the display scale |
 | `style` | `"glass"` | Or `"solid"`. Over a full-screen app, glass pauses screen capture and the bar uses solid backgrounds |
@@ -137,9 +143,9 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 | `celsius` | from Windows | |
 | `week_start` | from Windows | 0 Sunday, 1 Monday |
 | `monitor` | `0` | 0 is the main display |
-| `show` | `"auto"` | `"auto"` hides the bar while a window is in its place, `"always"` keeps it, `"hover"` hides it until needed. Rest the mouse at the top edge near the middle to reveal it |
-| `touch_reveal` | `true` | Swipe down or hold along the top edge of the selected touchscreen to reveal a hidden bar |
-| `reserve_space` | `true` | Keep windows below the bar; only with `show = "always"` |
+| `show` | `"auto"` | `"auto"` hides the bar while a window is in its place, `"always"` keeps it, `"hover"` hides it until needed. Rest the mouse at the selected edge near the bar to reveal it |
+| `touch_reveal` | `true` | Swipe inward or hold along the selected edge of the touchscreen to reveal a hidden bar |
+| `reserve_space` | `true` | Keep maximised windows clear of the bar when `show = "always"` |
 | `hide_taskbar` | `false` | |
 | `tray` | `true` | Show other programs' tray icons |
 | `hide_in_fullscreen` | `true` | Only with `show = "always"` |

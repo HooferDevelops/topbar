@@ -281,7 +281,7 @@ impl Editor {
         let mut row = body.cut_top(42.);
         let options = row.cut_right(228.).center(228., 29.);
         ui.text(row, "Position", LABEL);
-        ui.segmented("placement", options, &["Left", "Right", "Hidden"], &mut self.side);
+        ui.segmented("placement", options, &super::placement_labels(s.cfg.edge), &mut self.side);
 
         let mut apply = false;
         let mut tab = None;

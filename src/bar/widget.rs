@@ -57,6 +57,9 @@ impl Pill for WidgetPill {
             return self.resources.width(plugin);
         }
         w.render(mods::override_value(s, &self.id, "text", &w.text), s, &mut self.text);
+        if s.cfg.edge.vertical() {
+            return super::SIDE_W + if w.meter.is_some() { 8.0 } else { 0.0 };
+        }
         let icon = if mods::override_value(s, &self.id, "icon", &w.icon).is_empty() { 0.0 } else { 23.0 };
         let bar = if w.meter.is_some() { 44.0 } else { 0.0 };
         24.0 + icon + bar + ui.text_w(&self.text, TEXT).clamp(8.0, 208.0)
@@ -77,6 +80,18 @@ impl Pill for WidgetPill {
         }
         let mut content = r.inset_xy(12.0, 0.0);
         let icon = mods::override_value(s, &self.id, "icon", &w.icon);
+        if s.cfg.edge.vertical() {
+            let mut c = r.inset_xy(5., 8.);
+            if let Some(m) = &w.meter {
+                meter(ui, c.cut_bottom(8.).center(30., 4.), w, m, s);
+            }
+            if !icon.is_empty() {
+                let h = if self.text.is_empty() { c.h } else { 18. };
+                ui.symbol(c.cut_top(h), mods::glyph(icon), 16., 1.);
+            }
+            value(ui, c, &self.text, T::new(12.).semibold().center());
+            return;
+        }
         if !icon.is_empty() {
             ui.symbol(content.cut_left(23.0).left_center(16.0, 16.0), mods::glyph(icon), 16.0, 1.0);
         }

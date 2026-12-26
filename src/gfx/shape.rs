@@ -1,6 +1,6 @@
 //! SDF pass that draws every pill/panel background, with liquid merging, glow, shadow and glass.
 use super::backdrop::Backdrop;
-use crate::ui::{Color, Rect, lerp};
+use crate::ui::{Color, Rect, lerp, rect};
 use anyhow::{Result, anyhow};
 use windows::Win32::Graphics::Direct3D::Fxc::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -60,12 +60,22 @@ pub struct Glass<'a> {
     pub on: f32,
     /// How much of the theme's colour is in the glass, 0..1.
     pub tint: f32,
-    /// How far, in pixels, everything is drawn below where it appears on the screen.
-    pub lift: f32,
+    /// Surface origin on the captured monitor, including the slide, in pixels.
+    pub origin: (f32, f32),
 }
 
+const HEADER: usize = 6;
 const STRIDE: usize = 7;
-type Constants = [[f32; 4]; 5 + MAX_SHAPES * STRIDE];
+type Constants = [[f32; 4]; HEADER + MAX_SHAPES * STRIDE];
+
+fn surface_rect(r: Rect, scale: f32, origin: (f32, f32)) -> Rect {
+    rect(r.x * scale - origin.0, r.y * scale - origin.1, r.w * scale, r.h * scale)
+}
+
+fn sample_bounds(bounds: Rect, origin: (f32, f32)) -> [u32; 4] {
+    let r = bounds.offset(origin.0, origin.1);
+    [r.x as u32, r.y as u32, r.right().ceil() as u32, r.bottom().ceil() as u32]
+}
 
 pub(super) fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     unsafe {
@@ -114,17 +124,28 @@ impl ShapePass {
         }
     }
 
-    /// `shapes` in logical units; `edge` = left/right fade widths, logical.
+    /// Shapes and fade widths are logical. `origin` is the crop in pixels before the slide.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, ctx: &ID3D11DeviceContext, rtv: &ID3D11RenderTargetView, size: (u32, u32), scale: f32, shapes: &[Shape], edge: (f32, f32), glass: Option<Glass>) {
+    pub fn draw(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        rtv: &ID3D11RenderTargetView,
+        size: (u32, u32),
+        scale: f32,
+        shapes: &[Shape],
+        edge: (f32, f32),
+        glass: Option<Glass>,
+        origin: (f32, f32),
+        vertical: bool,
+    ) {
         let shapes = &shapes[..shapes.len().min(MAX_SHAPES)];
         if shapes.is_empty() {
             return;
         }
-        let mut f: Constants = [[0.0; 4]; 5 + MAX_SHAPES * STRIDE];
-        let mut b = Rect::default();
+        let mut f: Constants = [[0.0; 4]; HEADER + MAX_SHAPES * STRIDE];
+        let mut island = Rect::default();
+        let mut others = Rect::default();
         let on = glass.as_ref().map_or(0.0, |g| g.on);
-        let mut others_bottom = 0.0f32;
         for (i, s) in shapes.iter().enumerate() {
             let r = s.rect;
             let depth = r.w.min(r.h) * 0.5;
@@ -133,12 +154,15 @@ impl ShapePass {
             let strength = lerp(s.shadow, (s.shadow * 0.7).max(0.11), on);
             // Beyond 1.6 widths, even the offset shadow rounds to transparent in BGRA8.
             let pad = (if strength > 0.0 { wide * 1.6 } else { 4.0 }).max(s.merge + 2.0);
-            b = b.union(&r.inset(-pad));
-            if i != 0 {
-                others_bottom = others_bottom.max((r.bottom() + pad) * scale);
+            let r = surface_rect(r, scale, origin);
+            let padded = r.inset(-pad * scale);
+            if i == 0 {
+                island = padded;
+            } else {
+                others = others.union(&padded);
             }
-            let j = 5 + i * STRIDE;
-            f[j] = [r.x * scale, r.y * scale, r.w * scale, r.h * scale];
+            let j = HEADER + i * STRIDE;
+            f[j] = [r.x, r.y, r.w, r.h];
             f[j + 1] = [s.radius * scale, s.merge * scale, strength, s.opacity];
             f[j + 2] = [s.top.r, s.top.g, s.top.b, s.top.a];
             f[j + 3] = [s.bottom.r, s.bottom.g, s.bottom.b, s.bottom.a];
@@ -147,13 +171,20 @@ impl ShapePass {
             f[j + 6] = [wide * scale, pad * scale, depth * scale, 0.0];
         }
         let (w, h) = (size.0 as f32, size.1 as f32);
+        let b = island.union(&others).intersect(&rect(0.0, 0.0, w, h));
+        if b.is_empty() {
+            return;
+        }
         f[0] = [w, h, shapes.len() as f32, scale];
-        f[1] = [(b.x * scale).max(0.0), (b.y * scale).max(0.0), (b.right() * scale).min(w), (b.bottom() * scale).min(h)];
-        f[2] = [edge.0 * scale, edge.1 * scale, others_bottom, 0.0];
+        f[1] = [b.x, b.y, b.right(), b.bottom()];
+        f[2] = [edge.0 * scale, edge.1 * scale, vertical as u8 as f32, 0.0];
+        f[4] = [0.0, 0.0, origin.0, origin.1];
+        f[5] = [others.x, others.y, others.right(), others.bottom()];
         if let Some(g) = &glass {
-            f[3] = [g.on, g.tint, g.lift, 0.0];
-            f[4] = [1.0 / g.back.size.0 as f32, 1.0 / g.back.size.1 as f32, 0.0, 0.0];
-            g.back.prepare(ctx, [f[1][0] as u32, f[1][2].ceil() as u32, f[1][3].ceil() as u32]);
+            f[3] = [g.on, g.tint, g.origin.0, g.origin.1];
+            f[4][0] = 1.0 / g.back.size.0 as f32;
+            f[4][1] = 1.0 / g.back.size.1 as f32;
+            g.back.prepare(ctx, sample_bounds(b, g.origin));
         }
         unsafe {
             ctx.UpdateSubresource(&self.cb, 0, None, f.as_ptr() as _, 0, 0);
@@ -175,5 +206,21 @@ impl ShapePass {
             ctx.PSSetShaderResources(0, Some(&[None, None, None, None]));
             ctx.OMSetRenderTargets(None, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cropped_shapes_sample_their_visible_position_during_slides() {
+        let shape = rect(800.0, 500.0, 40.0, 30.0);
+        let surface = surface_rect(shape, 1.5, (1140.0, 720.0));
+        assert_eq!(surface, rect(60.0, 30.0, 60.0, 45.0));
+        assert_eq!(sample_bounds(surface, (1140.0, 720.0)), [1200, 750, 1260, 795]);
+        assert_eq!(sample_bounds(surface, (1164.0, 720.0)), [1224, 750, 1284, 795]);
+        assert_eq!(sample_bounds(surface, (1140.0, 735.0)), [1200, 765, 1260, 810]);
+        assert_eq!(sample_bounds(surface, (-65.5, -35.5)), [0, 0, 55, 40]);
     }
 }

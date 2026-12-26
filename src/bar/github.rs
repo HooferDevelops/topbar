@@ -29,6 +29,9 @@ impl Pill for GithubPill {
         s.github.ready && !s.cfg.github.user.trim().is_empty()
     }
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
+        if s.cfg.edge.vertical() {
+            return super::SIDE_W;
+        }
         let n = s.github.today.to_string();
         11.5 + 16.0 + 9.0 + ui.text_w(&n, VAL) + ui.text_w(" today", VAL) + 8.0 + PITCH * 6.0 + CELL + 12.5
     }
@@ -37,8 +40,18 @@ impl Pill for GithubPill {
         if q.clicked {
             ui.cmd(Cmd::Toggle(Panel::Github));
         }
-        ui.fill(r, r.h * 0.5, white(0.05 * q.hover_t));
+        super::ram::hover(ui, r, q);
         let th = ui.theme;
+        if r.h <= super::H && r.w <= 68.0 {
+            let icon = super::ram::inline(ui, r, "today", &s.github.today.to_string(), 14.0);
+            mark(ui, icon, th.text);
+            return;
+        }
+        if s.cfg.edge.vertical() {
+            mark(ui, r.center(16.0, 16.0).offset(0.0, -9.0).inset(0.6 * q.press_t), th.text);
+            ui.rolling_text("today", r.offset(0.0, 9.0), &s.github.today.to_string(), T::new(13.0).semibold().center());
+            return;
+        }
         let mut c = r;
         c.cut_left(11.5);
         let m = c.cut_left(16.0).center(16.0, 16.0);

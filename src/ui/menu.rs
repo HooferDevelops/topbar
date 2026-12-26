@@ -33,6 +33,10 @@ impl Item {
 pub struct Menu {
     items: Vec<Item>,
     sel: Option<usize>,
+    pointer: Option<(f32, f32)>,
+    keyboard: bool,
+    opened: u64,
+    anchor: Option<Rect>,
 }
 
 const ROW: f32 = 32.0;
@@ -41,29 +45,67 @@ const LABEL: T = T::new(13.0).medium();
 
 impl Menu {
     pub fn new(items: Vec<Item>) -> Box<Menu> {
-        Box::new(Menu { items, sel: None })
+        Box::new(Menu { items, sel: None, pointer: None, keyboard: false, opened: 0, anchor: None })
+    }
+    /// Leave the control that opened a long menu visible.
+    pub fn anchored(mut self: Box<Self>, anchor: Rect) -> Box<Self> {
+        self.anchor = Some(anchor);
+        self
+    }
+    fn height(&self, count: usize) -> f32 {
+        self.items[..count].iter().map(|i| if i.run.is_some() { ROW } else { SEP }).sum()
     }
 }
 
 impl View for Menu {
-    fn size(&mut self, ui: &mut Ui, _s: &State) -> (f32, f32) {
+    fn open(&mut self, ui: &mut Ui, _s: &mut State) {
+        self.opened = ui.time.to_bits();
+    }
+    fn size(&mut self, ui: &mut Ui, s: &State) -> (f32, f32) {
         let w = self.items.iter().map(|i| ui.text_w(&i.label, LABEL)).fold(0.0, f32::max);
-        let h: f32 = self.items.iter().map(|i| if i.run.is_some() { ROW } else { SEP }).sum();
-        ((w + 64.0).clamp(150.0, 340.0), h + 12.0)
+        let space = match self.anchor {
+            Some(a) if !s.cfg.edge.vertical() => a.y.max(s.screen.h - a.bottom()),
+            _ => s.screen.h,
+        };
+        let h = (self.height(self.items.len()) + 12.0).min((space - 16.0).max(ROW + 12.0));
+        ((w + 64.0).clamp(150.0, 340.0), h)
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        let view = r.inset(6.0);
+        let scroll = ("menu", self.opened);
+        let h = self.height(n);
+        if self.pointer != ui.input.mouse || ui.input.wheel != 0.0 || ui.input.pan.is_some() {
+            self.keyboard = false;
+        }
+        self.pointer = ui.input.mouse;
+        let mut reveal = None;
         for (k, d) in [(vk::DOWN, 1), (vk::UP, n - 1)] {
             if ui.key(k) {
-                let mut i = self.sel.map_or(if d == 1 { 0 } else { n - 1 }, |i| (i + d) % n);
-                while self.items[i].run.is_none() {
-                    i = (i + d) % n;
-                }
-                self.sel = Some(i);
+                let start = self.sel.map_or(if d == 1 { 0 } else { n - 1 }, |i| (i + d) % n);
+                self.sel = (0..n).map(|j| (start + j * d) % n).find(|&i| self.items[i].run.is_some());
+                self.keyboard = true;
+                reveal = self.sel;
             }
         }
+        if h > view.h {
+            ui.scroll(scroll, view, h, |ui, r| self.rows(ui, r, s));
+            if let Some(i) = reveal {
+                ui.scroll_to(scroll, view.h, self.height(i), ROW);
+                ui.repaint();
+            }
+        } else {
+            self.rows(ui, view, s);
+        }
+    }
+}
+
+impl Menu {
+    fn rows(&mut self, ui: &mut Ui, mut r: Rect, s: &mut State) {
         let enter = ui.key(vk::ENTER);
-        let mut r = r.inset(6.0);
         for (i, it) in self.items.iter_mut().enumerate() {
             let Some(run) = &mut it.run else {
                 let l = r.cut_top(SEP);
@@ -72,7 +114,7 @@ impl View for Menu {
             };
             let row = r.cut_top(ROW);
             let q = ui.interact(("item", i), row);
-            if q.hovered {
+            if q.hovered && !self.keyboard {
                 self.sel = Some(i);
             }
             let on = self.sel == Some(i);

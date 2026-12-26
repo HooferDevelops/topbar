@@ -17,9 +17,9 @@ pub struct WidgetPrefs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Pill ids left of the island, outermost first. "|" starts a new group.
+    /// Pill ids left of or above the island, outermost first. "|" starts a new group.
     pub left: Vec<String>,
-    /// Pill ids right of the island, innermost first.
+    /// Pill ids right of or below the island, innermost first.
     pub right: Vec<String>,
     /// Explicitly hidden widgets stay hidden across restarts.
     pub hidden_mods: Vec<String>,
@@ -46,10 +46,13 @@ pub struct Config {
     pub week_start: u8,
     /// Monitor index, 0 = primary.
     pub monitor: usize,
+    pub edge: Edge,
+    /// "island", "bar" or the id of a pill to keep at the centre.
+    pub center: String,
     pub show: Show,
-    /// Swipe down or hold at the top of a touchscreen to show a hidden bar.
+    /// Swipe inward or hold at the chosen screen edge to show a hidden bar.
     pub touch_reveal: bool,
-    /// Keep maximised windows below the bar. Only with `Show::Always`.
+    /// Keep maximised windows clear of the bar. Only with `Show::Always`.
     pub reserve_space: bool,
     pub hide_taskbar: bool,
     /// Only with `Show::Always`; the other two always do.
@@ -74,7 +77,23 @@ pub struct Config {
     pub wallpaper: WallpaperCfg,
 }
 
-/// When the bar is on the screen. A hidden one comes when the pointer touches the top edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// When the bar is on the screen. A hidden one comes when the pointer touches its edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Show {
@@ -185,6 +204,8 @@ impl Default for Config {
             celsius: true,
             week_start: 0,
             monitor: 0,
+            edge: Edge::Top,
+            center: "island".into(),
             show: Show::Auto,
             touch_reveal: true,
             reserve_space: true,
@@ -639,6 +660,34 @@ pub fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_edge_defaults_to_top_and_survives_bad_edits() {
+        let keep = Config { edge: Edge::Right, ..Default::default() };
+        assert_eq!(parse("monitor = 1", &keep).0.edge, Edge::Top);
+        for (name, edge) in [("top", Edge::Top), ("bottom", Edge::Bottom), ("left", Edge::Left), ("right", Edge::Right)] {
+            let (cfg, bad) = parse(&format!("edge = '{name}'"), &keep);
+            assert!(bad.is_empty());
+            assert_eq!(cfg.edge, edge);
+            assert!(render(None, &cfg, false).unwrap().contains(&format!("edge = \"{name}\"\n")));
+        }
+        let (cfg, bad) = parse("edge = 'other'", &keep);
+        assert_eq!(cfg.edge, keep.edge);
+        assert_eq!(bad, ["edge"]);
+    }
+
+    #[test]
+    fn bar_center_defaults_to_the_island_and_keeps_pill_ids() {
+        let default = Config::default();
+        assert_eq!(parse("scale = 1.25", &default).0.center, "island");
+        for id in ["island", "bar", "apps", "mod.native.game_stats"] {
+            let (cfg, bad) = parse(&format!("center = '{id}'"), &default);
+            assert!(bad.is_empty());
+            assert_eq!(cfg.center, id);
+            let saved = render(None, &cfg, false).unwrap();
+            assert_eq!(parse(&saved, &default).0.center, id);
+        }
+    }
 
     #[test]
     fn widget_preferences_can_be_saved_disabled_and_reset() {

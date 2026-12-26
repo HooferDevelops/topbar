@@ -29,7 +29,7 @@ pub enum Cmd {
     Toggle(Panel),
     /// Closes the open panel.
     Close,
-    /// Small panel hanging under `anchor` (a bar rect).
+    /// Small panel next to `anchor` (a bar rect).
     Popover(Rect, Box<dyn View>),
     ClosePopover,
     /// Starts an OLE drag of these files out of the bar.
@@ -350,9 +350,9 @@ impl Ui {
     }
 
     /// A gesture that began in a scrollable list belongs to that list, even at its limit.
-    pub(crate) fn swipe_up(&self) -> Option<(f32, f32)> {
+    pub(crate) fn swipe_out(&self) -> Option<(f32, f32)> {
         match (self.input.pan, self.mem.pan) {
-            (Some(Pan { start, swipe_up: true, .. }), Some((0, _))) => Some(start),
+            (Some(Pan { start, swipe_out: true, .. }), Some((0, _))) => Some(start),
             _ => None,
         }
     }

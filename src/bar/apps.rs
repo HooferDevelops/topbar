@@ -1,11 +1,12 @@
+use super::Pill;
 use super::preview::{Link, Preview};
-use super::{H, Pill};
+use crate::config::Edge;
 use crate::gfx::{Layer, icons};
 use crate::island::Panel;
 use crate::services::apps::{AppCmd, AppItem, CMD};
 use crate::state::State;
 use crate::ui::*;
-use std::cell::{Cell as Shared, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Windows logo, pinned apps and open windows.
@@ -14,6 +15,7 @@ pub struct AppsPill {
     cells: Vec<Cell>,
     started: bool,
     scroll: Anim,
+    view: f32,
     /// Edges of the bar under the focused app, from its centre; they move at different speeds.
     bar: [Anim; 2],
     bar_x: f32,
@@ -57,27 +59,39 @@ const ICON: f32 = 19.0;
 const LOGO: f32 = 16.0;
 /// Pill edge to the centre of the first and last icon.
 const EDGE: f32 = 20.5;
+/// Prefer to show at least five apps before resorting to scrolling.
+pub(super) const PREFERRED: f32 = EDGE * 2.0 + PITCH * 5.0;
 /// Icons sit slightly above the middle to leave room for the dots.
 const ICON_Y: f32 = 16.0;
 const DOT_Y: f32 = 29.4;
-/// Half the island's width while it shows the clock.
-const ISLAND: f32 = 90.0;
 const HOP: f64 = 0.52;
 
-thread_local! {
-    static ROOM: Shared<f32> = const { Shared::new(f32::INFINITY) };
-}
-/// The bar reports how wide this pill and half the island may be together.
-pub fn fit(room: f32) {
-    ROOM.set(room);
+/// Keep one full app reachable. A cut-off icon at the end shows that there is more.
+pub(super) fn fit(ideal: f32, room: f32) -> f32 {
+    if ideal <= room {
+        return ideal;
+    }
+    let whole = ((room - EDGE * 2.0 - PITCH * 0.4) / PITCH).floor();
+    ideal.min(EDGE * 2.0 + (whole + 0.4).max(1.0) * PITCH)
 }
 
-/// Width of the part that holds the apps.
-fn strip_w(n: usize) -> f32 {
-    let most = ((ROOM.get() - ISLAND - EDGE * 2.0) / PITCH).max(6.4);
-    let n = n as f32;
-    // A cut-off icon at the end shows that there is more.
-    if n <= most { n * PITCH } else { ((most - 0.39).floor() + 0.4) * PITCH }
+// The strip is laid out along x. Only the final rects and pointer coordinates change axes.
+fn icon_rect(edge: Edge, r: Rect, x: f32, size: f32, lift: f32) -> Rect {
+    let y = match edge {
+        Edge::Left => r.cy() - lift,
+        Edge::Right => r.cy() + lift,
+        _ => r.y + ICON_Y - lift,
+    };
+    edge.orient(rect(x, y, 0.0, 0.0).center(size, size))
+}
+
+fn marker(edge: Edge, r: Rect, x: f32, w: f32, h: f32) -> Rect {
+    let y = match edge {
+        Edge::Left => r.cy() + 16.0,
+        Edge::Right => r.cy() - 16.0,
+        _ => r.y + DOT_Y,
+    };
+    edge.orient(rect(x, y, 0.0, 0.0).center(w, h))
 }
 
 impl AppsPill {
@@ -131,13 +145,13 @@ impl AppsPill {
         }
     }
 
-    fn logo(&mut self, ui: &mut Ui, r: Rect) {
-        let q = ui.interact("logo", rect(r.x, r.y, EDGE + PITCH * 0.5, r.h));
+    fn logo(&mut self, ui: &mut Ui, r: Rect, edge: Edge) {
+        let q = ui.interact("logo", edge.orient(rect(r.x, r.y, EDGE + PITCH * 0.5, r.h)));
         if q.clicked {
             ui.cmd(Cmd::Toggle(Panel::Launcher));
         }
         let size = LOGO * (1.0 + 0.08 * q.hover_t - 0.12 * q.press_t);
-        let l = rect(r.x + EDGE - size * 0.5, r.y + ICON_Y - size * 0.5 - q.hover_t, size, size);
+        let l = icon_rect(edge, r, r.x + EDGE, size, q.hover_t);
         let half = (size - 1.0) * 0.5;
         for (x, y) in [(l.x, l.y), (l.x + half + 1.0, l.y), (l.x, l.y + half + 1.0), (l.x + half + 1.0, l.y + half + 1.0)] {
             ui.fill(rect(x, y, half, half), 0.6, ui.theme.text);
@@ -145,19 +159,29 @@ impl AppsPill {
     }
 
     /// Scroll offset, kept in range and towards whatever should be seen.
-    fn scroll(&mut self, ui: &mut Ui, strip: Rect, area: Rect, n: usize) -> f32 {
+    fn scroll(&mut self, ui: &mut Ui, strip: Rect, area: Rect, n: usize, edge: Edge) -> f32 {
         let max = (n as f32 * PITCH - strip.w).max(0.0);
         let mut t = self.scroll.target;
-        if max > 0.0 && ui.enabled() && ui.input.mouse.is_some_and(|(x, y)| area.contains(x, y)) {
-            t -= std::mem::take(&mut ui.input.wheel) * PITCH * 2.0;
+        let mouse = ui.input.mouse.map(|(x, y)| edge.axes(x, y));
+        if max > 0.0 && ui.enabled() && mouse.is_some_and(|(x, y)| area.contains(x, y)) {
+            // Narrow strips must not skip an app with each notch.
+            let step = if strip.w < PITCH * 2.0 { PITCH } else { PITCH * 2.0 };
+            t -= std::mem::take(&mut ui.input.wheel) * step;
         }
-        if let (Some(_), Some((x, _))) = (&self.drag, ui.input.mouse) {
+        if edge.vertical()
+            && ui.enabled()
+            && let Some(pan) = ui.input.pan
+            && area.contains(pan.start.1, pan.start.0)
+        {
+            t -= pan.dy;
+        }
+        if let (Some(_), Some((x, _))) = (&self.drag, mouse) {
             let out = (x - strip.right() + PITCH * 0.5).max(0.0) - (strip.x + PITCH * 0.5 - x).max(0.0);
             t += out.clamp(-PITCH, PITCH) * 8.0 * ui.dt;
         }
         let f = self.cells.iter().find(|c| c.item.focused && !c.gone);
         if let Some(c) = f
-            && c.item.id != self.focused
+            && (c.item.id != self.focused || strip.w < self.view)
         {
             let x = c.x.target;
             t = if x < t {
@@ -168,6 +192,7 @@ impl AppsPill {
                 t
             };
         }
+        self.view = strip.w;
         self.scroll.step(t.clamp(0.0, max), Spring { response: 0.22, damping: 1.0 }, ui.dt);
         if !self.scroll.settled() {
             ui.repaint();
@@ -184,7 +209,7 @@ impl AppsPill {
         };
         let pins = s.apps.items.iter().filter(|a| a.pinned).count();
         let (lo, hi) = if c.item.pinned { (0, pins.max(1) - 1) } else { (pins, s.apps.items.len().max(1) - 1) };
-        if let Some((mx, _)) = ui.input.mouse {
+        if let Some((mx, _)) = ui.input.mouse.map(|(x, y)| s.cfg.edge.axes(x, y)) {
             let (lo, hi) = (lo as f32 * PITCH, hi as f32 * PITCH);
             // Resists being pulled out of its part of the list.
             let x = mx - d.off - x0;
@@ -223,12 +248,14 @@ impl AppsPill {
         let c = &self.cells[i];
         let id = c.item.id.clone();
         let cx = x0 + c.x.v;
-        let area = rect(cx - PITCH * 0.5, r.y, PITCH, r.h);
+        let edge = s.cfg.edge;
+        let area = edge.orient(rect(cx - PITCH * 0.5, r.y, PITCH, r.h));
         let q = if c.gone { Response::default() } else { ui.interact(("app", &id), area) };
 
-        if q.held && self.drag.is_none() && q.drag.0.abs() > 6.0 {
-            let mx = ui.input.mouse.map_or(cx, |m| m.0);
-            self.drag = Some(Drag { id: id.clone(), off: mx - q.drag.0 - cx, to: i });
+        let delta = edge.axes(q.drag.0, q.drag.1).0;
+        if q.held && self.drag.is_none() && delta.abs() > 6.0 {
+            let mx = ui.input.mouse.map_or(cx, |(x, y)| edge.axes(x, y).0);
+            self.drag = Some(Drag { id: id.clone(), off: mx - delta - cx, to: i });
             self.hover.done = true;
             if self.link.borrow().open {
                 ui.cmd(Cmd::ClosePopover);
@@ -286,7 +313,7 @@ impl AppsPill {
         let hover = if self.drag.is_some() { 0.0 } else { q.hover_t };
         let k = (1.0 + 0.09 * hover - 0.13 * q.press_t * (1.0 - up) + 0.12 * up) * (0.4 + 0.6 * on);
         let size = ICON * k;
-        let at = rect(cx - size * 0.5, r.y + ICON_Y - size * 0.5 - 1.2 * hover - 4.2 * hop, size, size);
+        let at = icon_rect(edge, r, cx, size, 1.2 * hover + 4.2 * hop);
         let alpha = on.min(1.0);
         let pulse = c.flash.map_or(0.0, |t0| {
             let t = (now - t0) as f32;
@@ -298,7 +325,8 @@ impl AppsPill {
         });
         let warn = ui.theme.warn;
         if pulse > 0.0 {
-            ui.fill(rect(cx, r.y, 0.0, 0.0).union(&area.center(PITCH - 3.0, r.h - 6.0)), 9.0, warn.alpha(0.26 * pulse * alpha));
+            let (w, h) = edge.axes(PITCH - 3.0, r.h - 6.0);
+            ui.fill(area.center(w, h), 9.0, warn.alpha(0.26 * pulse * alpha));
         }
         let t = ui.toggle_t(("icon", &id), c.item.icon.is_some());
         if t < 1.0 {
@@ -312,7 +340,7 @@ impl AppsPill {
         let hidden = c.item.windows.iter().all(|w| w.minimized);
         let dim = ui.toggle_t(("dim", &id), hidden);
         let f = ui.toggle_t(("focused", &id), c.item.focused);
-        let dot = rect(cx, r.y + DOT_Y, 0.0, 0.0).center(4.0 * running, 3.0 * running);
+        let dot = marker(edge, r, cx, 4.0 * running, 3.0 * running);
         let color = white(lerp(0.62, 0.34, dim)).mix(warn, if pulse > 0.0 { 1.0 } else { 0.0 });
         ui.fill(dot, 1.5, color.fade(alpha * (1.0 - f)));
     }
@@ -391,13 +419,13 @@ impl AppsPill {
         !self.bar_on.settled() || (f.is_some() && self.bar.iter().any(|b| !b.settled()))
     }
 
-    fn focus_bar(&mut self, ui: &mut Ui, r: Rect, x0: f32) {
+    fn focus_bar(&mut self, ui: &mut Ui, r: Rect, x0: f32, edge: Edge) {
         if self.step_focus(ui.dt) {
             ui.repaint();
         }
         let k = self.bar_on.v.clamp(0.0, 1.0);
         let (a, b) = (self.bar_x + self.bar[0].v, self.bar_x + self.bar[1].v);
-        ui.fill(rect(x0 + (a + b) * 0.5, r.y + DOT_Y, 0.0, 0.0).center((b - a).max(4.0), 3.0), 1.5, white(0.95 * k));
+        ui.fill(marker(edge, r, x0 + (a + b) * 0.5, (b - a).max(4.0), 3.0), 1.5, white(0.95 * k));
     }
 }
 
@@ -444,18 +472,21 @@ fn menu(a: &AppItem) -> Box<Menu> {
 impl Pill for AppsPill {
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
         self.sync(ui, s);
-        EDGE * 2.0 + strip_w(s.apps.items.len())
+        EDGE * 2.0 + s.apps.items.len() as f32 * PITCH
     }
 
-    fn ui(&mut self, ui: &mut Ui, mut r: Rect, s: &mut State) {
-        // While the pill changes width, stay with its left edge instead of its centre.
+    fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
+        let edge = s.cfg.edge;
+        let mut r = edge.orient(r);
+        // While the pill changes length, stay with its leading edge.
         if let Some(c) = ui.clip_rect() {
-            r.x = c.x;
+            r.x = edge.orient(c).x;
         }
-        self.logo(ui, r);
+        self.logo(ui, r, edge);
         let n = s.apps.items.len();
-        let strip = rect(r.x + EDGE + PITCH * 0.5, r.y, strip_w(n), r.h);
-        let scroll = self.scroll(ui, strip, r, n);
+        let length = (r.w - EDGE * 2.0).max(0.0);
+        let strip = rect(r.x + EDGE + PITCH * 0.5, r.y, length, r.h);
+        let scroll = self.scroll(ui, strip, r, n, edge);
         // Centre of the first app.
         let x0 = strip.x + PITCH * 0.5 - scroll;
         self.dropped = self.drag.is_some();
@@ -464,8 +495,14 @@ impl Pill for AppsPill {
         let max = (n as f32 * PITCH - strip.w).max(0.0);
         let fade = |v: f32| (v / 12.0).clamp(0.0, 1.0) * 16.0;
         // Room for the last icon to grow, and for the pill's rounded end.
-        let view = rect(strip.x - 1.0, r.y - 2.0, strip.w + EDGE - PITCH * 0.5 + 1.0, H + 4.0);
-        let l = Layer { clip: (max > 0.0).then_some((view, 0.0)), fade_x: (max > 0.0).then_some((view, fade(scroll), fade(max - scroll) * 1.5)), ..Default::default() };
+        let view = edge.orient(rect(strip.x - 1.0, r.y - 2.0, strip.w + EDGE - PITCH * 0.5 + 1.0, r.h + 4.0));
+        let fade = (view, fade(scroll).min(length * 0.3), (fade(max - scroll) * 1.5).min(length * 0.4));
+        let l = Layer {
+            clip: (max > 0.0 || scroll > 0.0).then_some((view, 0.0)),
+            fade_x: (max > 0.0 && !edge.vertical()).then_some(fade),
+            fade_y: (max > 0.0 && edge.vertical()).then_some(fade),
+            ..Default::default()
+        };
         ui.layer(l, |ui| {
             let top = self.drag.as_ref().map(|d| d.id.clone());
             let mut order: Vec<usize> = (0..self.cells.len()).collect();
@@ -473,12 +510,12 @@ impl Pill for AppsPill {
             for i in order {
                 self.cell(ui, i, r, x0, s);
             }
-            self.focus_bar(ui, r, x0);
+            self.focus_bar(ui, r, x0, edge);
         });
         if !self.cells.iter().any(|c| c.item.id == self.hover.id) {
             self.hover = Hover::default();
         }
-        let away = ui.input.mouse.is_none_or(|(x, y)| !strip.contains(x, y));
+        let away = ui.input.mouse.is_none_or(|(x, y)| !edge.orient(strip).contains(x, y));
         if away && self.drag.is_none() {
             self.hover = Hover::default();
         }
@@ -521,15 +558,25 @@ mod tests {
     }
 
     #[test]
-    fn strip_is_capped_with_a_cut_icon() {
-        fit(f32::INFINITY);
-        assert_eq!(strip_w(30), 30.0 * PITCH);
-        fit(0.0);
-        assert_eq!(strip_w(6), 6.0 * PITCH);
-        assert!((strip_w(30) / PITCH - 6.4).abs() < 0.01);
-        fit(ISLAND + EDGE * 2.0 + 10.2 * PITCH);
-        assert_eq!(strip_w(10), 10.0 * PITCH);
-        assert!((strip_w(30) / PITCH - 9.4).abs() < 0.01);
-        fit(f32::INFINITY);
+    fn strip_fits_the_current_space_with_a_cut_icon() {
+        let length = |n: f32| EDGE * 2.0 + n * PITCH;
+        assert_eq!(fit(length(0.0), 0.0), length(0.0));
+        assert_eq!(fit(length(30.0), 0.0), length(1.0));
+        assert_eq!(fit(length(30.0), length(1.4)), length(1.4));
+        assert_eq!(fit(length(10.0), length(10.2)), length(10.0));
+        assert_eq!(fit(length(30.0), length(10.2)), length(9.4));
+        assert_eq!(fit(length(30.0), length(30.0)), length(30.0));
+    }
+
+    #[test]
+    fn side_icons_stay_upright_with_the_focus_mark_facing_inward() {
+        for edge in [Edge::Left, Edge::Right] {
+            let r = edge.orient(rect(10.0, 40.0, 52.0, 100.0));
+            let icon = icon_rect(edge, r, 90.0, 20.0, 0.0);
+            let bar = marker(edge, r, 90.0, 14.0, 3.0);
+            assert_eq!(icon, rect(26.0, 80.0, 20.0, 20.0));
+            assert_eq!((bar.w, bar.h, bar.cy()), (3.0, 14.0, 90.0));
+            assert_eq!(bar.cx() > icon.cx(), edge == Edge::Left);
+        }
     }
 }

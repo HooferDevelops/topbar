@@ -1,5 +1,6 @@
 //! Popover with live pictures of an app's windows.
-use super::{H, TOP};
+use super::TOP;
+use crate::config::Edge;
 use crate::gfx::{Image, Layer, T, icons};
 use crate::island::View;
 use crate::services::apps::{AppCmd, AppItem, CMD, WATCHING, Win};
@@ -60,8 +61,16 @@ const LIST_W: f32 = 330.0;
 const ROWS: usize = 10;
 const TITLE: T = T::new(12.5).medium();
 const NAME: T = T::new(13.0).medium();
-/// How long the pointer may be elsewhere, such as in the gap below the bar.
+/// How long the pointer may be away from the bar and preview.
 const GRACE: f64 = 0.28;
+
+/// Keep the preview open while the pointer crosses the gap from its icon.
+fn bridge(edge: Edge, anchor: Rect, preview: Rect) -> Rect {
+    let a = edge.orient(anchor);
+    let p = edge.orient(preview);
+    let start = a.y.min(p.bottom());
+    edge.orient(rect(a.x, start, a.w, a.bottom().max(p.y) - start))
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -90,7 +99,9 @@ impl Preview {
     }
 
     fn mode(&self, s: &State) -> Mode {
-        let fit = ((s.screen.w - 40.0) / (CARD.0 + GAP)).floor().clamp(1.0, 7.0) as usize;
+        let edge = s.cfg.edge;
+        let length = edge.axes(s.screen.w, s.screen.h).0;
+        let fit = ((length - 40.0) / (edge.axes(CARD.0, CARD.1).0 + GAP)).floor().clamp(1.0, 7.0) as usize;
         match self.item.windows.len() {
             0 => Mode::Name,
             n if n <= fit => Mode::Cards,
@@ -132,7 +143,7 @@ impl Preview {
     }
 
     fn picture(&mut self, ui: &mut Ui, r: Rect, w: &Win, s: &State, alpha: f32) {
-        if !w.minimized && !s.demo && self.live.show(w.hwnd, r, ui.clip_rect().unwrap_or(r), &s.screen, alpha) {
+        if !w.minimized && !s.demo && self.live.show(w.hwnd, r, ui.clip_rect().unwrap_or(r), s, alpha) {
             return;
         }
         let Some(img) = self.item.icon.clone() else {
@@ -151,8 +162,11 @@ impl Preview {
     fn cards(&mut self, ui: &mut Ui, r: Rect, s: &State, show: f32) {
         let wins = &self.item.windows;
         let n = wins.len() as f32;
+        let edge = s.cfg.edge;
+        let (w, h) = edge.axes(CARD.0, CARD.1);
+        let r = edge.orient(r);
         // Relative to the centre, which moves smoothly while the popover changes size.
-        let x = |i: usize| (i as f32 - n * 0.5) * (CARD.0 + GAP) + GAP * 0.5;
+        let x = |i: usize| (i as f32 - n * 0.5) * (w + GAP) + GAP * 0.5;
         let first = self.cards.is_empty();
         for (i, w) in wins.iter().enumerate() {
             match self.cards.iter_mut().find(|c| c.win.hwnd == w.hwnd) {
@@ -174,8 +188,8 @@ impl Preview {
         self.cards.sort_by_key(|c| c.on.target > 0.0);
         for i in 0..self.cards.len() {
             let c = &self.cards[i];
+            let at = edge.orient(rect(r.cx() + c.x.v, r.y + PAD, w, h));
             let (w, on) = (c.win.clone(), c.on.v.clamp(0.0, 1.0));
-            let at = rect(r.cx() + c.x.v, r.y + PAD, CARD.0, CARD.1);
             let gone = c.on.target == 0.0;
             if gone {
                 ui.set_disabled(true);
@@ -281,7 +295,10 @@ impl View for Preview {
         let n = self.item.windows.len();
         match self.mode(s) {
             Mode::Name => (ui.text_w(&self.item.name, NAME) + 28.0, 32.0),
-            Mode::Cards => (n as f32 * (CARD.0 + GAP) - GAP + PAD * 2.0, CARD.1 + PAD * 2.0),
+            Mode::Cards => {
+                let (w, h) = s.cfg.edge.axes(CARD.0, CARD.1);
+                s.cfg.edge.axes(n as f32 * (w + GAP) - GAP + PAD * 2.0, h + PAD * 2.0)
+            }
             Mode::List => (LIST_W, n.min(ROWS) as f32 * ROW + PAD * 2.0),
         }
     }
@@ -299,9 +316,8 @@ impl View for Preview {
         let (anchor, sticky) = (self.link.borrow().anchor, self.link.borrow().sticky);
 
         if open && !sticky {
-            // The way from the icon down into the popover counts as inside.
-            let bridge = rect(anchor.x, anchor.y, anchor.w, r.y - anchor.y);
-            if ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y) || bridge.contains(x, y)) || self.seen == f64::INFINITY {
+            let path = bridge(s.cfg.edge, anchor, r);
+            if ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y) || path.contains(x, y)) || self.seen == f64::INFINITY {
                 self.seen = s.time;
             }
             let left = GRACE - (s.time - self.seen);
@@ -380,14 +396,24 @@ fn px(r: Rect) -> RECT {
     RECT { left: r.x.round() as i32, top: r.y.round() as i32, right: r.right().round() as i32, bottom: r.bottom().round() as i32 }
 }
 
+/// Keep the compositor window only as deep as a row or column of previews.
+fn host_area(sc: &Screen, edge: Edge) -> (i32, i32, i32, i32) {
+    let (span, available) = edge.axes(sc.w, sc.h);
+    let depth = TOP + edge.thickness() + edge.axes(CARD.0, CARD.1).1 + 16.0 + PAD * 2.0;
+    let r = edge.place(*sc, 0.0, 0.0, span, depth.min(available));
+    let k = |v: f32| (v * sc.scale).round() as i32;
+    (sc.origin.0 + k(r.x), sc.origin.1 + k(r.y), k(r.right()) - k(r.x), k(r.bottom()) - k(r.y))
+}
+
 impl Thumbnails {
     fn begin(&mut self) {
         self.all.values_mut().for_each(|t| t.used = false);
     }
 
     /// Shows window `w` in `r` (logical units). False if there is no picture of it.
-    fn show(&mut self, w: isize, r: Rect, clip: Rect, sc: &Screen, alpha: f32) -> bool {
-        let Some(host) = self.host(sc) else { return false };
+    fn show(&mut self, w: isize, r: Rect, clip: Rect, s: &State, alpha: f32) -> bool {
+        let sc = &s.screen;
+        let Some(host) = self.host(host_area(sc, s.cfg.edge)) else { return false };
         unsafe {
             if let std::collections::hash_map::Entry::Vacant(e) = self.all.entry(w) {
                 let Ok(id) = DwmRegisterThumbnail(host, HWND(w as _)) else { return false };
@@ -400,7 +426,8 @@ impl Thumbnails {
             }
             t.used = true;
             let size = (size.cx as f32, size.cy as f32);
-            let k = |r: Rect| rect(r.x * sc.scale, r.y * sc.scale, r.w * sc.scale, r.h * sc.scale);
+            let (ox, oy) = ((sc.origin.0 - self.area.0) as f32, (sc.origin.1 - self.area.1) as f32);
+            let k = |r: Rect| rect(r.x * sc.scale + ox, r.y * sc.scale + oy, r.w * sc.scale, r.h * sc.scale);
             let part = cropped(contain(k(r), size), k(clip), size);
             let now = part.map_or((RECT::default(), RECT::default(), 0), |(to, from)| (px(to), px(from), (alpha.clamp(0.0, 1.0) * 255.0) as u8));
             if t.last != Some(now) {
@@ -428,12 +455,10 @@ impl Thumbnails {
         });
     }
 
-    fn host(&mut self, sc: &Screen) -> Option<HWND> {
+    fn host(&mut self, area: (i32, i32, i32, i32)) -> Option<HWND> {
         if self.failed {
             return None;
         }
-        let h = (TOP + H + 8.0 + CARD.1 + PAD * 2.0 + 8.0) * sc.scale;
-        let area = (sc.origin.0, sc.origin.1, (sc.w * sc.scale).round() as i32, h.ceil() as i32);
         if self.host.is_none() {
             self.host = unsafe { create_host() };
         }
@@ -529,6 +554,35 @@ unsafe fn clear_window(h: HWND, (x, y, w, ht): (i32, i32, i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_from_icon_to_preview_is_hoverable_on_every_edge() {
+        let sc = Screen { w: 1280.0, h: 800.0, ..Default::default() };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let a = edge.place(sc, 180.0, TOP, 30.0, edge.thickness());
+            let p = edge.popover(sc, a, 195.0, CARD.0, CARD.1);
+            let path = bridge(edge, a, p);
+            assert!(path.contains(a.cx(), a.cy()));
+            let (dx, dy) = edge.inward(edge.thickness() * 0.5 + 4.0);
+            assert!(path.contains(a.cx() + dx, a.cy() + dy));
+            assert!(path.intersect(&p).is_empty());
+        }
+    }
+
+    #[test]
+    fn thumbnail_host_tracks_the_monitor_at_fractional_dpi() {
+        let sc = Screen { w: 1280.0, h: 800.0, scale: 1.25, origin: (-1600, -200) };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let (x, y, w, h) = host_area(&sc, edge);
+            assert_eq!(x, if edge == Edge::Right { -w } else { -1600 });
+            assert_eq!(y, if edge == Edge::Bottom { 800 - h } else { -200 });
+            if edge.vertical() {
+                assert!(h == 1000 && (275..500).contains(&w));
+            } else {
+                assert!(w == 1600 && (200..400).contains(&h));
+            }
+        }
+    }
 
     #[test]
     fn pictures_keep_their_proportions() {

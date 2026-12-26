@@ -57,10 +57,10 @@ pub fn pointer() -> Option<(i32, i32)> {
     (c.flags.0 & CURSOR_SUPPRESSED.0 == 0).then_some((c.ptScreenPos.x, c.ptScreenPos.y))
 }
 
-/// The pointer at the top edge is meant for the bar, not for the program below.
+/// A pointer lingering at the edge can summon the bar.
 pub fn asks(cover: Cover) -> bool {
     unsafe {
-        // Dragging a window to the top maximises it; dragging a file there is for the stash.
+        // Leave window dragging to Windows. A file drag can still reach the stash.
         let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 && (GetGUIThreadInfo(0, &mut g).is_err() || (g.flags.0 & GUI_INMOVESIZE.0) != 0) {
             return false;
@@ -87,7 +87,7 @@ const LINGER: f64 = 0.35;
 pub struct Look {
     /// The bar should be away unless it is needed.
     pub away: bool,
-    /// The pointer rests at the top edge.
+    /// The pointer rests at the bar's edge.
     pub edge: bool,
     /// The bar is in use.
     pub needed: bool,

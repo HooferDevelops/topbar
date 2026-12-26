@@ -61,6 +61,8 @@ const PAD: f32 = 12.0;
 const MARK: f32 = 14.0;
 const RING: f32 = 22.0;
 const GAP: f32 = 12.0;
+const SIDE_ROW: f32 = 44.0;
+pub(super) const COMPACT: f32 = 76.0;
 
 pub fn used(v: f32) -> u8 {
     (v * 100.0).round().clamp(0.0, 100.0) as u8
@@ -84,6 +86,9 @@ impl Pill for AiPill {
     }
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
         let tools = s.ai.shown(&s.cfg.ai, s.now);
+        if s.cfg.edge.vertical() {
+            return SIDE_ROW * tools.len() as f32;
+        }
         let w: f32 = tools.iter().map(|t| tool_w(ui, t)).sum();
         PAD * 2.0 + w + GAP * tools.len().saturating_sub(1) as f32
     }
@@ -93,11 +98,41 @@ impl Pill for AiPill {
             ui.cmd(Cmd::Toggle(Panel::Ai));
         }
         super::ram::hover(ui, r, q);
-        let mut r = r.inset_xy(PAD, 0.0);
-        for t in s.ai.shown(&s.cfg.ai, s.now) {
-            let mut c = r.cut_left(tool_w(ui, &t));
-            r.cut_left(GAP);
+        let vertical = s.cfg.edge.vertical();
+        let tools = s.ai.shown(&s.cfg.ai, s.now);
+        let compact = if vertical { r.h < SIDE_ROW } else { r.w == COMPACT };
+        let mut r = if compact {
+            r.inset_xy(3.0, 0.0)
+        } else if vertical {
+            r
+        } else {
+            r.inset_xy(PAD, 0.0)
+        };
+        let slot = r.w / tools.len().max(1) as f32;
+        for t in tools {
             ui.scope(t.id, |ui| {
+                if compact {
+                    let cell = r.cut_left(slot);
+                    let d = (cell.w - 2.0).min(26.0);
+                    if let Some(v) = t.main() {
+                        let th = ui.theme;
+                        let (color, shown) = level(ui, "outer", v, th.strong);
+                        ui.ring(cell.cx(), cell.cy(), d * 0.5 - 1.0, 2.0, shown, color, th.track);
+                    }
+                    let size = MARK.min(d - 9.0);
+                    mark(ui, t.id, cell.center(size, size));
+                    return;
+                }
+                if vertical {
+                    let row = r.cut_top(SIDE_ROW);
+                    if let Some(v) = t.main() {
+                        rings(ui, row.center(36.0, 36.0), &t, v, s.now);
+                    }
+                    mark(ui, t.id, row.center(MARK, MARK));
+                    return;
+                }
+                let mut c = r.cut_left(tool_w(ui, &t));
+                r.cut_left(GAP);
                 mark(ui, t.id, c.cut_left(MARK).center(MARK, MARK));
                 c.cut_left(6.0);
                 if let Some(v) = t.main() {
@@ -183,21 +218,21 @@ pub struct Legend {
     pub budget: Option<Day>,
 }
 
+fn level(ui: &mut Ui, id: &str, v: f32, base: Color) -> (Color, f32) {
+    let warn = ui.toggle_t((id, "warn"), v >= 0.80);
+    let bad = ui.toggle_t((id, "bad"), v >= 0.95);
+    let color = base.mix(ui.theme.warn, warn).mix(ui.theme.bad, bad);
+    (color, ui.spring_from(id, 0.0, v, Spring::SMOOTH))
+}
+
 pub fn rings(ui: &mut Ui, r: Rect, t: &Tool, main: f32, now: DateTime<Local>) -> Legend {
     let th = ui.theme;
     let track = th.panel_bottom.mix(th.text, 0.16);
     let w = r.w * 0.11;
     let radius = (r.w - w) * 0.5;
-    let mut level = |id, v, base: Color| {
-        let warn = ui.toggle_t((id, "warn"), v >= 0.80);
-        let bad = ui.toggle_t((id, "bad"), v >= 0.95);
-        let color = base.mix(th.warn, warn).mix(th.bad, bad);
-        let shown = ui.spring_from(id, 0.0, v, Spring::SMOOTH);
-        (color, shown)
-    };
-    let (outer, shown) = level("outer", main, th.strong);
+    let (outer, shown) = level(ui, "outer", main, th.strong);
     let inner = if t.week.is_some() && t.has_session {
-        let (color, session) = level("inner", t.session, th.accent.mix(th.text, 0.5));
+        let (color, session) = level(ui, "inner", t.session, th.accent.mix(th.text, 0.5));
         ui.ring(r.cx(), r.cy(), radius - w * 1.36, w, session, color, track);
         color
     } else {

@@ -24,10 +24,24 @@ impl Compact for ClockCompact {
     fn height(&self) -> f32 {
         H
     }
+    fn side_height(&self) -> Option<f32> {
+        Some(64.0)
+    }
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
         24.0 + ui.text_w(&s.now.format("%-d %a").to_string(), DAY) + 8.0 + ui.text_w(&s.clock(s.now, true), TIME) + 24.0
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
+        if s.cfg.edge.vertical() {
+            let suffix = ui.toggle_t("suffix", !s.cfg.time_24h);
+            let small = T::new(11.0).medium().dim().center();
+            let line = r.center(r.w - 6.0, 16.0);
+            ui.text(line.offset(0.0, -10.0 - 6.0 * suffix), &s.now.format("%a %-d").to_string(), small);
+            ui.rolling_text("side-clock", line.offset(0.0, 8.0 * (1.0 - suffix)), &s.clock(s.now, false), T::new(14.0).bold().center());
+            if suffix > 0.0 {
+                ui.text(line.offset(0.0, 16.0), &s.now.format("%p").to_string(), small.color(small.color.fade(suffix)));
+            }
+            return;
+        }
         let mut r = r.inset_xy(24.0, 0.0);
         r.cut_left(ui.text(r, &s.now.format("%-d %a").to_string(), DAY) + 8.0);
         let t = s.clock(s.now, true);

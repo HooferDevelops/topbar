@@ -70,7 +70,7 @@ impl Drag {
         let without = |v: &mut dyn Iterator<Item = &String>| v.filter(|x| *x != id).cloned().collect::<Vec<_>>();
         Drag { id: id.into(), grab, base: [without(&mut c.left.iter().rev()), without(&mut c.right.iter())] }
     }
-    /// Puts the pill where it is held: `d` from the screen centre on `side`. `width` gives the
+    /// Puts the pill where it is held: `d` from the island centre on `side`. `width` gives the
     /// width of a pill, None if it is not showing; pills start at `edge` from the centre.
     pub fn place(&self, side: usize, d: f32, edge: f32, width: impl Fn(&str) -> Option<f32>) {
         let mut v = self.base.clone();

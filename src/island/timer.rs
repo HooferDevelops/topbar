@@ -57,6 +57,27 @@ fn stop_button(ui: &mut Ui, id: impl Hash, r: Rect) -> bool {
 const TIME: T = T::new(16.0).bold().tabular();
 const NAME: T = T::new(14.5).medium().dim();
 
+/// Ring button and remaining space, shared by the timer and focus session.
+pub(super) fn compact_parts(r: Rect, side: bool) -> (Rect, Rect) {
+    if side {
+        let mut q = r.inset_xy(0.0, 8.0);
+        let b = q.cut_top(30.0).center(30.0, 30.0);
+        (b, q)
+    } else {
+        let mut q = r.inset_xy(7.0, 0.0);
+        let b = q.cut_left(26.0).center(26.0, 26.0);
+        q.cut_left(10.0);
+        (b, q)
+    }
+}
+
+/// Keep the hours visible on long countdowns.
+pub(super) fn side_time(ui: &mut Ui, r: Rect, value: &str, dim: f32) {
+    let t = T::new(14.0).bold().tabular().center().color(white(0.95 - 0.35 * dim));
+    let size = t.size * ((r.w - 6.0) / ui.text_w(value, t).max(1.0)).min(1.0);
+    ui.rolling_text("side-time", r, value, T { size, ..t });
+}
+
 pub struct Ringing;
 
 impl Compact for Ringing {
@@ -151,6 +172,9 @@ impl Compact for TimerCompact {
     fn active(&self, s: &State) -> bool {
         !s.timers.items.is_empty() || watch_shown(s)
     }
+    fn side_height(&self) -> Option<f32> {
+        Some(80.0)
+    }
     fn target(&self) -> Panel {
         Panel::Timer
     }
@@ -167,9 +191,9 @@ impl Compact for TimerCompact {
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let Some(f) = front(s) else { return };
-        let mut q = r.inset_xy(7.0, 0.0);
+        let side = s.cfg.edge.vertical();
+        let (b, mut q) = compact_parts(r, side);
         let c = ui.theme.accent;
-        let b = q.cut_left(26.0).center(26.0, 26.0);
         if ring(ui, "ring", b, f.frac, "", f.paused, c).clicked {
             let now = s.now;
             match s.timers.front(now).map(|t| t.id).and_then(|id| s.timers.get(id)) {
@@ -177,9 +201,16 @@ impl Compact for TimerCompact {
                 None => s.timers.watch.toggle(now),
             }
         }
-        q.cut_left(10.0);
-        q.cut_right(badge_room(s, true) - 7.0);
         let dim = ui.toggle_t("dim", f.paused);
+        ui.repaint_after(if f.paused { 5.0 } else { f.next });
+        if side {
+            let label = if f.more > 0 { format!("+{}", f.more) } else { f.name };
+            let time = if label.is_empty() { q } else { q.cut_top(19.0) };
+            side_time(ui, time, &f.time, dim);
+            ui.text(q.inset_xy(6.0, 0.0), &label, T::new(10.5).medium().dim().center());
+            return;
+        }
+        q.cut_right(badge_room(s, true) - 7.0);
         q.cut_left(ui.rolling_text("time", q, &f.time, TIME.color(white(0.95 - 0.35 * dim))) + 9.0);
         if f.more > 0 {
             let more = format!("+{}", f.more);
@@ -188,7 +219,6 @@ impl Compact for TimerCompact {
             q.cut_right(9.0);
         }
         ui.text(q, &f.name, NAME);
-        ui.repaint_after(if f.paused { 5.0 } else { f.next });
     }
     fn badge(&mut self, ui: &mut Ui, r: Rect, s: &State) -> bool {
         let Some(f) = front(s) else { return false };

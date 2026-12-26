@@ -16,8 +16,8 @@ impl Pill for WallpaperPill {
     fn visible(&self, s: &State) -> bool {
         s.wallpaper.thumb.is_some()
     }
-    fn width(&mut self, _ui: &mut Ui, _s: &State) -> f32 {
-        52.0
+    fn width(&mut self, _ui: &mut Ui, s: &State) -> f32 {
+        if s.cfg.edge.vertical() { super::H } else { 52.0 }
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let q = ui.interact("open", r);

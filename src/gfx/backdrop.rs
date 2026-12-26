@@ -38,18 +38,29 @@ const REACH: u32 = 96;
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Region {
     left: u32,
+    top: u32,
     right: u32,
     bottom: u32,
 }
 
 impl Region {
-    fn new(size: (u32, u32), bounds: [u32; 3]) -> Self {
-        let [left, right, bottom] = bounds;
-        // Extra texels for the filter kernels. Round outwards to reuse a blur during small layout changes.
-        Self { left: left.min(size.0).saturating_sub(128) / 128 * 128, right: (right.min(size.0) + 128).next_multiple_of(128).min(size.0), bottom: (bottom + REACH).min(size.1) }
+    fn new(size: (u32, u32), bounds: [u32; 4]) -> Self {
+        let [left, top, right, bottom] = bounds;
+        // Keep edge strips narrow. Elsewhere round outwards to reuse a blur during small layout changes.
+        let span = |lo: u32, hi: u32, limit: u32| {
+            let (lo, hi) = (lo.min(limit), hi.min(limit));
+            if lo == 0 || hi == limit {
+                (lo.saturating_sub(REACH), (hi + REACH).min(limit))
+            } else {
+                (lo.saturating_sub(128) / 128 * 128, (hi + 128).next_multiple_of(128).min(limit))
+            }
+        };
+        let (left, right) = span(left, right, size.0);
+        let (top, bottom) = span(top, bottom, size.1);
+        Self { left, top, right, bottom }
     }
     fn contains(self, r: Self) -> bool {
-        self.left <= r.left && self.right >= r.right && self.bottom >= r.bottom
+        self.left <= r.left && self.top <= r.top && self.right >= r.right && self.bottom >= r.bottom
     }
 }
 
@@ -170,7 +181,7 @@ impl Backdrop {
     }
 
     /// Blur only the area that glass can sample, especially on ultrawide monitors.
-    pub fn prepare(&self, ctx: &ID3D11DeviceContext, bounds: [u32; 3]) {
+    pub fn prepare(&self, ctx: &ID3D11DeviceContext, bounds: [u32; 4]) {
         let area = Region::new(self.size, bounds);
         if self.done.get().is_none_or(|done| done.contains(area)) {
             return;
@@ -193,13 +204,14 @@ impl Backdrop {
                 f[0] = step.0;
                 f[1] = step.1;
                 let left = (area.left * w / self.size.0) as i32;
+                let top = (area.top * h / self.size.1) as i32;
                 let right = (area.right * w).div_ceil(self.size.0) as i32;
                 let bottom = (area.bottom * h).div_ceil(self.size.1) as i32;
                 ctx.PSSetShaderResources(0, Some(&[None]));
                 ctx.OMSetRenderTargets(Some(&[Some(dst.rtv.clone())]), None);
                 ctx.UpdateSubresource(&self.cb, 0, None, f.as_ptr() as _, 0, 0);
                 ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1.0, ..Default::default() }]));
-                ctx.RSSetScissorRects(Some(&[RECT { left, top: 0, right, bottom }]));
+                ctx.RSSetScissorRects(Some(&[RECT { left, top, right, bottom }]));
                 ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
                 ctx.Draw(3, 0);
             };
@@ -229,13 +241,26 @@ mod tests {
     #[test]
     fn ultrawide_blur_tracks_the_pills() {
         let monitor = (5120, 1440);
-        let span = Region::new(monitor, [1650, 3470, 80]);
+        let span = Region::new(monitor, [1650, 0, 3470, 80]);
         assert!(span.left <= 1650 - 128 && span.right >= 3470 + 128);
         assert!(span.right - span.left < monitor.0 / 2);
-        assert!(span.contains(Region::new(monitor, [1655, 3460, 80])));
-        assert!(!span.contains(Region::new(monitor, [1650, 3470, 335])));
-        assert!(!span.contains(Region::new(monitor, [520, 3220, 64])));
-        assert_eq!(Region::new(monitor, [0, 5120, 1440]), Region { left: 0, right: 5120, bottom: 1440 });
+        assert!(span.contains(Region::new(monitor, [1655, 0, 3460, 80])));
+        assert!(!span.contains(Region::new(monitor, [1650, 0, 3470, 335])));
+        assert!(!span.contains(Region::new(monitor, [520, 0, 3220, 64])));
+        assert_eq!(Region::new(monitor, [0, 0, 5120, 1440]), Region { left: 0, top: 0, right: 5120, bottom: 1440 });
+    }
+    #[test]
+    fn bottom_and_side_blurs_stay_near_their_edges() {
+        let monitor = (2560, 1440);
+        let lower = Region::new(monitor, [800, 1360, 1760, 1440]);
+        assert_eq!((lower.top, lower.bottom), (1360 - REACH, 1440));
+        assert!(!lower.contains(Region::new(monitor, [800, 1300, 1760, 1440])));
+        let left = Region::new(monitor, [0, 400, 80, 1040]);
+        let right = Region::new(monitor, [2480, 400, 2630, 1040]);
+        assert_eq!((left.left, left.right), (0, 80 + REACH));
+        assert_eq!((right.left, right.right), (2480 - REACH, 2560));
+        assert_eq!((left.top, left.bottom), (right.top, right.bottom));
+        assert!(!left.contains(right));
     }
     #[test]
     fn paired_samples_preserve_gaussian_weights() {

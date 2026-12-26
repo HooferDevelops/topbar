@@ -33,6 +33,8 @@ pub struct Tray {
     pub saved: Saved,
     /// The panel is showing.
     pub open: bool,
+    /// The bar only has room for the chevron.
+    pub collapsed: bool,
     /// Icon being dragged between the pill and the panel.
     pub drag: Option<Drag>,
     /// Icon that was just dropped, where, and when; it moves to its place from there.
@@ -76,6 +78,17 @@ const AUTO: usize = 3;
 impl Tray {
     /// Icons for the pill and for the panel.
     pub fn split(&self) -> (Vec<&TrayIcon>, Vec<&TrayIcon>) {
+        let (mut inline, hidden) = self.full_split();
+        if self.collapsed {
+            inline.extend(hidden);
+            (vec![], inline)
+        } else {
+            (inline, hidden)
+        }
+    }
+
+    /// The user's arrangement before fitting the bar to the screen.
+    pub fn full_split(&self) -> (Vec<&TrayIcon>, Vec<&TrayIcon>) {
         let s = &self.saved;
         let known = |i: &TrayIcon| s.inline.contains(&i.id) || s.hidden.contains(&i.id);
         let mut a: Vec<&TrayIcon> = s.inline.iter().filter_map(|id| self.icons.iter().find(|i| i.id == *id)).take(MAX).collect();
@@ -94,7 +107,7 @@ impl Tray {
     /// is showing now.
     pub fn place(&mut self, key: u64, to: Option<usize>) {
         let Some(id) = self.icons.iter().find(|i| i.key == key).map(|i| i.id.clone()) else { return };
-        let (a, b) = self.split();
+        let (a, b) = self.full_split();
         let a: Vec<String> = a.iter().map(|i| i.id.clone()).filter(|i| *i != id).collect();
         let b: Vec<String> = b.iter().map(|i| i.id.clone()).filter(|i| *i != id).collect();
         let s = &mut self.saved;
@@ -129,14 +142,23 @@ pub enum Click {
     Middle,
     Double,
 }
+
+/// Screen pixels for the callback and for the program's icon rectangle queries.
+#[derive(Clone, Copy, Debug)]
+pub struct IconPosition {
+    pub anchor: (i32, i32),
+    pub origin: (i32, i32),
+    pub size: (i32, i32),
+}
+
 #[derive(Clone, Debug)]
 pub enum TrayCmd {
     /// (icon key, button, screen position in pixels)
-    Click(u64, Click, (i32, i32)),
+    Click(u64, Click, IconPosition),
     /// The pointer is on this icon, or on none.
-    Point(Option<(u64, (i32, i32))>),
+    Point(Option<(u64, IconPosition)>),
     /// Opens or closes the program's own popup.
-    Popup(u64, bool, (i32, i32)),
+    Popup(u64, bool, IconPosition),
     /// These icons are on screen; the others need no redraw when their image changes.
     Watch(Vec<u64>),
     Save(Saved),
@@ -186,13 +208,13 @@ fn command(c: TrayCmd) {
 }
 
 /// Sends the program its callback message.
-fn tell(key: u64, e: Event, at: (i32, i32)) {
+fn tell(key: u64, e: Event, at: IconPosition) {
     let (hwnd, pid, callback, messages) = {
         let mut c = core();
         let Some(i) = c.table.get(key) else { return };
         i.touched = Some((Instant::now(), at));
         i.ours |= matches!(e, Event::Click(_));
-        (HWND(i.hwnd as _), i.pid, i.callback, i.messages(e, at))
+        (HWND(i.hwnd as _), i.pid, i.callback, i.messages(e, at.anchor))
     };
     if callback == 0 {
         return;
@@ -399,6 +421,29 @@ mod tests {
         assert_eq!(keys(&tray(5, &[4])), (vec![4, 1, 2], vec![3, 5]));
         assert_eq!(keys(&tray(9, &[2, 3, 4, 5])), (vec![2, 3, 4, 5], vec![1, 6, 7, 8, 9]));
         assert_eq!(keys(&tray(9, &[1, 2, 3, 4, 5, 6, 7, 8])).0.len(), MAX);
+    }
+
+    #[test]
+    fn collapsing_keeps_the_display_order_and_does_not_change_pins() {
+        let mut t = tray(5, &[4]);
+        t.place(5, Some(0));
+        let normal = keys(&t);
+        let saved = t.saved.clone();
+        t.collapsed = true;
+        assert_eq!(keys(&t), (vec![], vec![5, 4, 1, 2, 3]));
+        assert_eq!(t.full_split().0.len(), normal.0.len());
+        assert_eq!(t.saved, saved);
+        t.collapsed = false;
+        assert_eq!(keys(&t), normal);
+    }
+
+    #[test]
+    fn pinning_in_a_collapsed_panel_preserves_the_other_pins() {
+        let mut t = tray(5, &[]);
+        t.collapsed = true;
+        t.place(5, Some(usize::MAX));
+        t.collapsed = false;
+        assert_eq!(keys(&t), (vec![1, 2, 3, 5], vec![4]));
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct State {
     pub osd: Option<Osd>,
     /// The island shows something other than the clock.
     pub island_busy: bool,
+    /// Centre of the island along the bar, in logical units.
+    pub island_center: f32,
     /// Pills are being rearranged on the bar.
     pub edit_bar: bool,
     /// A badge covers the right end of the compact island.
@@ -59,9 +61,9 @@ pub enum Request {
 /// Bar geometry on screen.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Screen {
-    /// Pixel origin of the bar's monitor.
+    /// Pixel origin of the usable area on the bar's monitor.
     pub origin: (i32, i32),
-    /// Monitor size in logical units.
+    /// Usable size in logical units.
     pub w: f32,
     pub h: f32,
     pub scale: f32,
@@ -122,6 +124,7 @@ impl State {
             wallpaper: Default::default(),
             osd: None,
             island_busy: false,
+            island_center: 0.0,
             edit_bar: false,
             island_badge: false,
             request: None,

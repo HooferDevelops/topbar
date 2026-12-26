@@ -8,7 +8,7 @@ use super::{appbar, dragdrop, hotkey, taskbar};
 use crate::app::{App, Outside};
 use crate::bar;
 use crate::bus;
-use crate::config::{self, Show, Style};
+use crate::config::{self, Edge, Show, Style};
 use crate::gfx::{Gfx, backdrop::Backdrop, target::WindowTarget};
 use crate::island::Panel;
 use crate::state::{Request, State};
@@ -241,13 +241,17 @@ struct Shell {
     app: App,
     target: WindowTarget,
     mon: Monitor,
+    /// Work area with our own reservation added back.
+    bounds: RECT,
+    view_rect: RECT,
+    offset: (f32, f32),
     scale: f32,
     region: Vec<(Rect, f32)>,
     reserved: bool,
     /// Off the screen altogether: nothing is drawn.
     hidden: bool,
     reveal: Reveal,
-    /// 0 in place .. 1 above the screen
+    /// 0 in place .. 1 outside the screen
     slide: Anim,
     cover: Cover,
     excluded: bool,
@@ -263,8 +267,7 @@ struct Shell {
 }
 
 /// How far the bar slides, in logical units: itself and its shadow.
-// The tallest resting island is 44 high. Allow for spring overshoot and the solid shadow.
-const COMPACT_BOTTOM: f32 = bar::TOP + 48.0;
+const COMPACT_BOTTOM: f32 = bar::TOP + bar::SIDE_W + 4.0;
 const TRAVEL: f32 = COMPACT_BOTTOM + 38.0;
 
 fn surface_height(bottom: f32, scale: f32, current: u32, full: u32) -> u32 {
@@ -278,6 +281,37 @@ fn surface_height(bottom: f32, scale: f32, current: u32, full: u32) -> u32 {
 
 fn reserves(c: &config::Config) -> bool {
     c.show == Show::Always && c.reserve_space
+}
+
+fn usable_area(mon: &Monitor, reserved: Option<RECT>, edge: Edge) -> RECT {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(mon.handle, &mut info) }.as_bool() {
+        return mon.rect;
+    }
+    let mut work = info.rcWork;
+    if let Some(r) = reserved {
+        match edge {
+            Edge::Top => work.top = r.top,
+            Edge::Bottom => work.bottom = r.bottom,
+            Edge::Left => work.left = r.left,
+            Edge::Right => work.right = r.right,
+        }
+    }
+    if work.right > work.left && work.bottom > work.top { work } else { mon.rect }
+}
+
+fn at_edge(bounds: RECT, (x, y): (i32, i32), edge: Edge) -> bool {
+    let strip = appbar::strip(bounds, 1, edge);
+    (strip.left..strip.right).contains(&x) && (strip.top..strip.bottom).contains(&y)
+}
+
+fn surface_rect(bounds: RECT, edge: Edge, depth: f32, scale: f32, current: (u32, u32)) -> RECT {
+    let (cross, full) = if edge.vertical() { (current.0, bounds.right - bounds.left) } else { (current.1, bounds.bottom - bounds.top) };
+    appbar::strip(bounds, surface_height(depth, scale, cross, full as u32) as i32, edge)
+}
+
+fn surface_size(r: RECT) -> (u32, u32) {
+    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
 }
 
 fn capture_mode(cfg: &config::Config, hidden: bool, cover: Cover, excluded: bool) -> capture::Mode {
@@ -324,7 +358,6 @@ pub fn run() -> Result<()> {
     let rx = bus::init();
     let view = create(w!("TopbarView"), Some(view_proc), WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
     let input = create(super::class(), Some(input_proc), WINDOW_EX_STYLE(0))?;
-    touch::enable_pan(input);
     unsafe {
         SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
         for (a, b) in
@@ -338,9 +371,8 @@ pub fn run() -> Result<()> {
     let mon = monitor(cfg.monitor);
     let scale = mon.dpi * cfg.scale;
     let gfx = Gfx::new(&cfg.font)?;
-    let w = (mon.rect.right - mon.rect.left) as u32;
-    let h = surface_height(0.0, scale, 0, (mon.rect.bottom - mon.rect.top) as u32);
-    let target = WindowTarget::new(&gfx, view, (w, h))?;
+    let initial = surface_rect(mon.rect, cfg.edge, 0.0, scale, (0, 0));
+    let target = WindowTarget::new(&gfx, view, surface_size(initial))?;
     let state = State::empty(cfg.clone());
     let cover = reveal::cover(unsafe { GetForegroundWindow() }, None, &mon.rect);
     let mut sh = Shell {
@@ -349,6 +381,9 @@ pub fn run() -> Result<()> {
         edge: touch::Edge::default(),
         app: App::new(gfx, state),
         target,
+        bounds: mon.rect,
+        view_rect: RECT::default(),
+        offset: (0., 0.),
         mon,
         scale,
         region: vec![],
@@ -389,7 +424,7 @@ pub fn run() -> Result<()> {
     taskbar::restore();
     hotkey::stop(input);
     dragdrop::revoke(input);
-    appbar::reserve(input, &mut sh.reserved, None);
+    let _ = appbar::reserve(input, &mut sh.reserved, None);
     match r {
         Ok(true) => {
             // The mutex is released when this process exits, so the new one retries briefly.
@@ -410,9 +445,13 @@ impl Shell {
         }
         self.mon = mon;
         self.scale = self.mon.dpi * self.cfg.scale;
-        let r = self.mon.rect;
-        let area = reserves(&self.cfg).then_some((r, ((bar::TOP + bar::H + 8.0) * self.scale) as i32));
-        appbar::reserve(self.input, &mut self.reserved, area);
+        let edge = self.cfg.edge;
+        touch::enable_pan(self.input, edge);
+        let area = reserves(&self.cfg).then_some((self.mon.rect, ((bar::TOP + edge.thickness() + 8.0) * self.scale).ceil() as i32, edge));
+        let reserved = appbar::reserve(self.input, &mut self.reserved, area);
+        let r = usable_area(&self.mon, reserved, edge);
+        self.bounds = r;
+        self.app.s.island_center = 0.0;
         let sc = &mut self.app.s.screen;
         sc.origin = (r.left, r.top);
         sc.w = (r.right - r.left) as f32 / self.scale;
@@ -420,7 +459,7 @@ impl Shell {
         sc.scale = self.scale;
         unsafe {
             let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            let _ = SetWindowPos(self.view, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, self.target.size().1 as i32, flags);
+            let _ = SetWindowPos(self.view, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
             let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
         }
         self.region.clear();
@@ -466,7 +505,7 @@ impl Shell {
 
     fn touch_edge(&mut self) {
         let enabled = !self.reveal.shown() && self.cfg.touch_reveal && reveal::allows_overlay(self.cover);
-        self.edge.position(self.mon.rect, self.mon.dpi, enabled);
+        self.edge.position(self.mon.rect, self.mon.dpi, enabled, self.cfg.edge);
     }
 
     /// Decides whether the bar is on the screen. True if it has to be asked again soon.
@@ -484,11 +523,19 @@ impl Shell {
             let (o, k) = (self.app.s.screen.origin, self.scale);
             let cursor = reveal::pointer();
             self.edge.pass_mouse(cursor);
-            if let Some((x, y)) = cursor.map(|p| ((p.0 - o.0) as f32 / k, (p.1 - o.1) as f32 / k)) {
+            if let Some(pos) = cursor {
+                let (x, y) = ((pos.0 - o.0) as f32 / k, (pos.1 - o.1) as f32 / k);
                 let p = self.app.place();
-                let inside = x >= p.x - 30.0 && x < p.right() + 30.0;
-                let edge = inside && (0.0..1.0 / k).contains(&y);
-                let over = self.reveal.accepts_hover() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.region.iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
+                let side = self.cfg.edge;
+                let q = side.orient(p);
+                let along = side.axes(x, y).0;
+                let inside = (q.x - 30.0..q.right() + 30.0).contains(&along);
+                let edge = inside && (at_edge(self.mon.rect, pos, side) || at_edge(self.bounds, pos, side));
+                let screen = self.app.s.screen;
+                let over = self.reveal.accepts_hover()
+                    && (0.0..screen.w).contains(&x)
+                    && (0.0..screen.h).contains(&y)
+                    && (q.inset_xy(-30., -10.).contains(along, side.axes(x, y).1) || self.region.iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
                 if (edge || over) && reveal::asks(self.cover) {
                     look.edge = edge;
                     look.needed = over;
@@ -525,31 +572,39 @@ impl Shell {
         away
     }
 
-    /// Moves the bar in or out.
-    fn slide(&mut self, dt: f32) -> Result<()> {
-        let up = !self.reveal.shown();
-        self.slide.step(up as u8 as f32, Spring { response: if up { 0.24 } else { 0.30 }, damping: 1.0 }, dt);
-        self.dirty |= !self.slide.settled();
-        let lift = (self.slide.v * TRAVEL * self.scale).round();
-        if lift != self.app.lift {
-            self.app.lift = lift;
-            self.target.lift(lift)?;
-        }
-        Ok(())
-    }
-
-    /// Matches the drawing surface to what is showing, so an idle bar costs little to compose.
-    fn fit(&mut self) -> Result<()> {
-        let w = (self.mon.rect.right - self.mon.rect.left) as u32;
-        let full = (self.mon.rect.bottom - self.mon.rect.top) as u32;
-        let h = surface_height(self.app.island.bottom(), self.scale, self.target.size().1, full);
-        if (w, h) != self.target.size() {
+    /// Fit the swapchain to the strip in use and slide it toward the selected edge.
+    fn fit(&mut self, dt: f32) -> Result<()> {
+        let edge = self.cfg.edge;
+        let sc = self.app.s.screen;
+        let full = edge.axes(sc.w, sc.h).1;
+        let depth = self
+            .app
+            .shapes()
+            .chain(self.app.island.targets(&self.app.s).map(|(r, _)| r))
+            .map(|r| {
+                let q = edge.orient(r);
+                if edge.far() { full - q.y } else { q.bottom() }
+            })
+            .fold(0.0, f32::max);
+        let r = surface_rect(self.bounds, edge, depth, self.scale, surface_size(self.view_rect));
+        if r != self.view_rect {
+            let (w, h) = surface_size(r);
             unsafe {
-                let r = self.mon.rect;
-                let _ = SetWindowPos(self.view, None, r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE | SWP_NOZORDER);
+                SetWindowPos(self.view, None, r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE | SWP_NOZORDER)?;
             }
             self.target.resize((w, h))?;
+            self.view_rect = r;
         }
+        let away = !self.reveal.shown();
+        self.slide.step(away as u8 as f32, Spring { response: if away { 0.24 } else { 0.30 }, damping: 1.0 }, dt);
+        self.dirty |= !self.slide.settled();
+        let offset = edge.inward(-(self.slide.v * TRAVEL.max(depth + 38.0) * self.scale).round());
+        if offset != self.offset {
+            self.target.offset(offset)?;
+            self.offset = offset;
+        }
+        self.app.crop = ((r.left - self.bounds.left) as f32, (r.top - self.bounds.top) as f32);
+        self.app.glass_origin = ((r.left - self.mon.rect.left) as f32 + offset.0, (r.top - self.mon.rect.top) as f32 + offset.1);
         Ok(())
     }
 
@@ -558,9 +613,8 @@ impl Shell {
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.app.s.now = chrono::Local::now();
-        self.slide(dt)?;
-        self.app.layout((self.mon.rect.right - self.mon.rect.left) as u32, self.scale, dt);
-        self.fit()?;
+        self.app.layout(surface_size(self.bounds).0, self.scale, dt);
+        self.fit(dt)?;
         let sf = self.target.surface(&self.app.ui)?;
         let out = self.app.paint(sf, None)?;
         self.target.present()?;
@@ -568,8 +622,9 @@ impl Shell {
         if let Some(c) = &self.capture {
             // Glass also shows a little of what is around it.
             let k = self.scale;
-            let px =
-                |r: Rect| RECT { left: (r.x * k) as i32, top: (r.y * k - self.app.lift) as i32, right: (r.right() * k) as i32, bottom: (r.bottom() * k - self.app.lift) as i32 };
+            let dx = self.app.glass_origin.0 - self.app.crop.0;
+            let dy = self.app.glass_origin.1 - self.app.crop.1;
+            let px = |r: Rect| RECT { left: (r.x * k + dx) as i32, top: (r.y * k + dy) as i32, right: (r.right() * k + dx) as i32, bottom: (r.bottom() * k + dy) as i32 };
             c.watch(self.app.shapes().map(|r| px(r.inset(-24.0))));
             let picture = self.app.s.wallpaper.thumb.as_ref().map(|t| t.id);
             if std::mem::replace(&mut self.still, picture) != picture {
@@ -588,19 +643,26 @@ impl Shell {
             let k = self.scale;
             let all = CreateRectRgn(0, 0, 0, 0);
             for (q, radius) in &r {
-                // Up to the screen edge, so the pointer can be thrown at the top.
-                let top = if q.y <= bar::TOP { 0.0 } else { q.y };
                 let d = (radius * 2.0 * k) as i32;
                 let one = CreateRoundRectRgn((q.x * k) as i32, (q.y * k) as i32, (q.right() * k).ceil() as i32 + 1, (q.bottom() * k).ceil() as i32 + 1, d, d);
                 CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
                 let _ = DeleteObject(one.into());
-                if top < q.y {
-                    let strip = CreateRectRgn((q.x * k) as i32, 0, (q.right() * k) as i32, ((q.y + 17.0) * k) as i32);
+                // Extend the hit target right to the edge, across the outer padding.
+                let edge = self.cfg.edge;
+                let screen = self.app.s.screen;
+                let a = edge.orient(*q);
+                let inset = if edge.far() { edge.axes(screen.w, screen.h).1 - a.bottom() } else { a.y };
+                if inset <= bar::TOP + 0.01 {
+                    let e = edge.place(screen, a.x, 0.0, a.w, inset + radius);
+                    let strip = CreateRectRgn((e.x * k) as i32, (e.y * k) as i32, (e.right() * k).ceil() as i32, (e.bottom() * k).ceil() as i32);
                     CombineRgn(Some(all), Some(all), Some(strip), RGN_OR);
                     let _ = DeleteObject(strip.into());
                 }
             }
-            SetWindowRgn(self.input, Some(all), false);
+            if SetWindowRgn(self.input, Some(all), false) == 0 {
+                let _ = DeleteObject(all.into());
+                return;
+            }
         }
         self.region = r;
     }
@@ -639,14 +701,20 @@ impl Shell {
             let i: &mut Input = &mut self.app.ui.input;
             let o = self.app.s.screen.origin;
             let k = self.scale;
-            let logical = |(x, y): (i32, i32)| ((x - o.0) as f32 / k, ((y - o.1) as f32 / k).max(bar::TOP + 2.0));
+            let edge = self.cfg.edge;
+            let sc = self.app.s.screen;
+            let logical = |(x, y): (i32, i32)| {
+                let (along, cross) = edge.axes((x - o.0) as f32 / k, (y - o.1) as f32 / k);
+                let limit = bar::TOP + 2.0;
+                edge.axes(along, if edge.far() { cross.min(edge.axes(sc.w, sc.h).1 - limit) } else { cross.max(limit) })
+            };
             if p.moved {
                 p.moved = false;
                 i.mouse = p.mouse.map(logical);
                 i.drag_over = p.drag_over;
                 self.dirty = true;
             }
-            if let Some(pan) = p.pan.take(o, k, self.mon.dpi) {
+            if let Some(pan) = p.pan.take(self.bounds, k, self.mon.dpi, edge) {
                 i.pan = Some(pan);
                 self.dirty = true;
             }
@@ -723,7 +791,10 @@ impl Shell {
             let changed = !std::sync::Arc::ptr_eq(&self.cfg, &self.app.s.cfg);
             if changed {
                 let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
-                if (old.monitor, old.scale, reserves(&old)) != (self.cfg.monitor, self.cfg.scale, reserves(&self.cfg)) {
+                if old.edge.vertical() != self.cfg.edge.vertical() {
+                    self.view_rect = RECT::default();
+                }
+                if (old.monitor, old.scale, old.edge, reserves(&old)) != (self.cfg.monitor, self.cfg.scale, self.cfg.edge, reserves(&self.cfg)) {
                     self.relayout();
                 } else if (old.style, old.in_screenshots) != (self.cfg.style, self.cfg.in_screenshots) {
                     self.glass();
@@ -757,7 +828,8 @@ impl Shell {
             if full || relayout || changed || check_at.elapsed().as_millis() >= every {
                 check_at = Instant::now();
                 let (p, m, k) = (self.app.place(), self.mon.rect, self.scale);
-                let area = RECT { left: m.left + (p.x * k) as i32, top: m.top, right: m.left + (p.right() * k) as i32, bottom: m.top + (p.bottom() * k) as i32 };
+                let r = self.bounds;
+                let area = RECT { left: r.left + (p.x * k) as i32, top: r.top + (p.y * k) as i32, right: r.left + (p.right() * k) as i32, bottom: r.top + (p.bottom() * k) as i32 };
                 let fg = unsafe { GetForegroundWindow() };
                 // Opening a panel takes focus, but the game is still underneath it.
                 let fg = if fg == self.input { self.prev_foreground } else { fg };
@@ -854,7 +926,7 @@ impl Shell {
                 self.app.ui.replace_gfx(g);
                 self.capture = None;
                 self.glass();
-                self.target.lift(self.app.lift)?;
+                self.target.offset(self.offset)?;
                 self.dirty = true;
                 return Ok(());
             }
@@ -900,7 +972,7 @@ mod tests {
                 let t = Instant::now();
                 if c.copy(&g.imm, &b.tex, size).is_some() {
                     b.touch();
-                    b.prepare(&g.imm, [0, size.0, 96]);
+                    b.prepare(&g.imm, [0, 0, size.0, 96]);
                     first.get_or_insert(start.elapsed());
                 }
                 g.begin(&bar.surface.bmp, 1.0);
@@ -916,6 +988,21 @@ mod tests {
             assert!(first.is_some());
         }
         Ok(())
+    }
+
+    #[test]
+    fn cropped_surfaces_and_reveal_pixels_follow_the_work_area() {
+        let r = RECT { left: -1920, top: -320, right: -640, bottom: 400 };
+        for (edge, point, inside) in
+            [(Edge::Top, (-1200, -320), (-1200, -319)), (Edge::Bottom, (-1200, 399), (-1200, 398)), (Edge::Left, (-1920, 0), (-1919, 0)), (Edge::Right, (-641, 0), (-642, 0))]
+        {
+            let compact = surface_rect(r, edge, 62., 1.25, (1280, 720));
+            assert_eq!(compact, appbar::strip(r, (TRAVEL * 1.25).ceil() as i32, edge));
+            let expanded = surface_rect(r, edge, 320., 1.25, surface_size(compact));
+            assert_eq!(expanded, appbar::strip(r, 512, edge));
+            assert!(at_edge(r, point, edge));
+            assert!(!at_edge(r, inside, edge));
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub mod tray;
 pub mod wallpaper;
 pub mod weather;
 
-use crate::bar::{H, TOP};
+use crate::bar::{H, SIDE_W, TOP};
 use crate::gfx::{Layer, Shape, T, icons};
 use crate::state::State;
 use crate::ui::*;
@@ -131,9 +131,17 @@ pub trait View {
 pub trait Compact {
     fn active(&self, s: &State) -> bool;
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32;
+    /// Activities with a flexible label can give up space on crowded bars.
+    fn min_width(&self) -> Option<f32> {
+        None
+    }
     /// Height; the clock is as tall as a pill, the rest slightly taller.
     fn height(&self) -> f32 {
         40.0
+    }
+    /// Persistent activities fit the sidebar. Transient alerts can extend into the desktop.
+    fn side_height(&self) -> Option<f32> {
+        None
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State);
     /// Draws a round badge at the island's right end while something more important is showing.
@@ -191,6 +199,7 @@ pub struct Island {
     /// 0 collapsed .. 1 panel
     wide: Anim,
     target: (f32, f32),
+    edge: crate::config::Edge,
     prev_size: (f32, f32),
     popover: Option<Popover>,
 }
@@ -228,6 +237,7 @@ impl Default for Island {
             radius: Anim::at(H * 0.5),
             wide: Anim::default(),
             target: (0.0, 0.0),
+            edge: Default::default(),
             prev_size: (0.0, 0.0),
             popover: None,
         }
@@ -300,7 +310,7 @@ impl Island {
         view.open(ui, s);
         let (w, h) = view.size(ui, s);
         let glide = self.popover.take().filter(|p| view.passive() && p.view.passive() && !p.closing);
-        let (x, on, w, h) = glide.map_or((Anim::at(anchor.cx()), Anim::at(0.0), Anim::at(w), Anim::at(h)), |p| (p.x, p.on, p.w, p.h));
+        let (x, on, w, h) = glide.map_or((Anim::at(s.cfg.edge.orient(anchor).cx()), Anim::at(0.0), Anim::at(w), Anim::at(h)), |p| (p.x, p.on, p.w, p.h));
         self.popover = Some(Popover { anchor, x, view, on, w, h, target: Rect::default(), now: Rect::default(), closing: false });
         ui.repaint();
     }
@@ -322,27 +332,15 @@ impl Island {
     pub fn urgent(&self, s: &State) -> bool {
         self.compact.iter().any(|c| c.urgent() && c.active(s))
     }
-    /// Resting width, for the bar.
-    pub fn target_w(&self) -> f32 {
-        self.target.0
-    }
-    pub fn now_w(&self) -> f32 {
-        self.w.v
-    }
     pub fn targets(&self, s: &State) -> impl Iterator<Item = (Rect, f32)> {
-        let r = rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1);
+        let r = self.edge.island(s.screen, s.island_center, self.target);
         [Some((r, self.radius.target)), self.popover.as_ref().filter(|p| !p.closing && !p.view.inert()).map(|p| (p.target, 16.0))].into_iter().flatten()
     }
     fn now(&self, s: &State) -> Rect {
-        rect(s.screen.w * 0.5 - self.w.v * 0.5, TOP, self.w.v, self.h.v)
+        self.edge.island(s.screen, s.island_center, (self.w.v, self.h.v))
     }
-    /// Lowest pixel row in use, logical.
-    pub fn bottom(&self) -> f32 {
-        let p = self.popover.as_ref().map_or(0.0, |p| p.target.bottom().max(p.now.bottom()));
-        (TOP + self.h.v.max(self.target.1)).max(p)
-    }
-
-    pub fn layout(&mut self, ui: &mut Ui, s: &mut State, shapes: &mut Vec<Shape>) {
+    /// Closed, target, and animated lengths along the bar.
+    pub fn measure(&mut self, ui: &mut Ui, s: &mut State, bar: &mut crate::bar::Bar) -> (f32, f32, f32) {
         let top = self.compact.iter().position(|c| c.active(s)).unwrap_or(self.compact.len() - 1);
         s.island_busy = top != self.compact.len() - 1 && self.open != Some(Panel::Dashboard);
         let face = self.open.map_or(Face::Compact(top), Face::Panel);
@@ -352,20 +350,35 @@ impl Island {
             self.face = face;
             self.t = 0.0;
         }
-        let max_h = s.screen.h - TOP - 12.0;
+        let max_h = (s.screen.h - TOP - 12.0).max(1.0);
+        let first = self.target.0 == 0.0 || self.edge != s.cfg.edge;
+        if self.edge != s.cfg.edge {
+            self.popover = None;
+            self.edge = s.cfg.edge;
+        }
+        let c = &mut self.compact[top];
+        let mut compact = if self.edge.vertical()
+            && let Some(h) = c.side_height()
+        {
+            (SIDE_W, h, h.min(SIDE_W) * 0.5)
+        } else {
+            let w = ui.scope(("compact", top), |ui| c.width(ui, s));
+            (w.ceil(), c.height(), c.height() * 0.5)
+        };
+        let length = self.edge.axes(compact.0, compact.1).0;
+        let minimum = if self.edge.vertical() { length } else { c.min_width().unwrap_or(length) };
+        let closed = bar.measure(ui, s, length, minimum);
+        if !self.edge.vertical() {
+            compact.0 = closed;
+        }
         let (w, h, radius) = match face {
-            Face::Compact(i) => {
-                let c = &mut self.compact[i];
-                let w = ui.scope(("compact", i), |ui| c.width(ui, s));
-                (w.ceil(), c.height(), c.height() * 0.5)
-            }
+            Face::Compact(_) => compact,
             Face::Panel(p) => {
                 let v = self.panels.entry(p).or_insert_with(|| p.make(s));
                 let (w, h) = ui.scope(("panel", p), |ui| v.size(ui, s));
                 (w.ceil(), h.ceil().min(max_h), PANEL_RADIUS.min(h * 0.5))
             }
         };
-        let first = self.target.0 == 0.0;
         self.target = (w, h);
         if first {
             self.w.jump(w);
@@ -384,9 +397,13 @@ impl Island {
         } else if self.prev.take().is_some() {
             self.panels.retain(|&p, _| !matches!(p, Panel::Widget(_)) || self.open == Some(p) || self.back.contains(&p));
         }
+        (closed, self.edge.axes(w, h).0, self.edge.axes(self.w.v, self.h.v).0)
+    }
+
+    pub fn layout(&mut self, ui: &mut Ui, s: &mut State, shapes: &mut Vec<Shape>) {
         let k = self.wide.v.clamp(0.0, 1.0);
         let th = ui.theme;
-        let glow = match face {
+        let glow = match self.face {
             Face::Panel(p) => self.panels.get(&p).and_then(|v| v.glow(s)),
             _ => None,
         };
@@ -417,7 +434,9 @@ impl Island {
         p.w.step(w, Spring::SNAPPY, ui.dt);
         p.h.step(h, Spring::SNAPPY, ui.dt);
         p.anchor = p.view.anchor().unwrap_or(p.anchor);
-        p.x.step(p.anchor.cx(), Spring::SNAPPY, ui.dt);
+        let edge = self.edge;
+        let center = edge.orient(p.anchor).cx();
+        p.x.step(center, Spring::SNAPPY, ui.dt);
         if !(p.on.settled() && p.w.settled() && p.h.settled() && p.x.settled()) {
             ui.repaint();
         }
@@ -425,21 +444,13 @@ impl Island {
             self.popover = None;
             return;
         }
-        let (below, above) = (p.anchor.bottom().max(TOP + H) + 8.0, p.anchor.y - h - 8.0);
-        let low = s.screen.h - h - 8.0;
-        let y = if below <= low {
-            below
-        } else if above > TOP {
-            above
-        } else {
-            low.max(8.0)
-        };
-        let place = |cx: f32, w: f32, h: f32| rect((cx - w * 0.5).clamp(8.0, (s.screen.w - w - 8.0).max(8.0)), y, w, h);
-        p.target = place(p.anchor.cx(), w, h);
+        let place = |cx, w, h| edge.popover(s.screen, p.anchor, cx, w, h);
+        p.target = place(center, w, h);
         let k = p.on.v;
         let full = place(p.x.v, p.w.v, p.h.v);
         let sc = 0.90 + 0.10 * k;
-        p.now = rect(full.cx() - full.w * sc * 0.5, full.y - (1.0 - k) * 8.0, full.w * sc, full.h * sc);
+        let (dx, dy) = edge.inward((k - 1.0) * 8.0);
+        p.now = full.center(full.w * sc, full.h * sc).offset(dx, dy);
         let th = ui.theme;
         shapes.push(Shape {
             rect: p.now,
@@ -472,7 +483,11 @@ impl Island {
                 let slot = r.right_center(r.h, r.h).center(24.0, 24.0);
                 let mut badge = false;
                 for j in i + 1..self.compact.len() {
-                    if self.compact[j].active(s) && self.compact[i].height() > H && self.compact[i].badges() {
+                    if self.compact[j].active(s)
+                        && self.compact[i].height() > crate::bar::H
+                        && self.compact[i].badges()
+                        && !(self.edge.vertical() && self.compact[i].side_height().is_some())
+                    {
                         let c = &mut self.compact[j];
                         if ui.scope(("compact", j), |ui| c.badge(ui, slot, s)) {
                             badge = true;
@@ -496,7 +511,8 @@ impl Island {
 
     pub fn paint(&mut self, ui: &mut Ui, s: &mut State) {
         let now = self.now(s);
-        let place = |sz: (f32, f32)| rect(now.cx() - sz.0 * 0.5, TOP, sz.0, sz.1);
+        let (edge, screen, center) = (self.edge, s.screen, s.island_center);
+        let place = |sz| edge.island(screen, center, sz);
         let moving = self.t < 1.0 || !(self.w.settled() && self.h.settled());
         let clip = moving.then_some((now, self.radius.v));
         if let Some(prev) = self.prev
@@ -513,14 +529,14 @@ impl Island {
         let keys = if self.has_menu() { std::mem::take(&mut ui.input.keys) } else { vec![] };
         let k = anim::ease_out((self.t - IN_DELAY) / IN);
         if k > 0.0 {
-            let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: (0.0, (1.0 - k) * 6.0), ..Default::default() };
+            let l = Layer { opacity: k, blur: (1.0 - k) * 9.0, clip, offset: edge.inward((1.0 - k) * 6.0), ..Default::default() };
             let (face, r) = (self.face, place(self.target));
             ui.layer(l, |ui| self.draw_face(face, ui, r, s));
         }
         ui.input.keys.extend(keys);
         if let Some(mut p) = self.popover.take() {
             let k = p.on.v.clamp(0.0, 1.0);
-            let r = rect(p.now.cx() - p.target.w * 0.5, p.now.y, p.target.w, p.target.h);
+            let r = p.now.center(p.target.w, p.target.h);
             let off = p.closing || p.view.inert();
             if off {
                 ui.set_disabled(true);
@@ -570,7 +586,7 @@ impl Island {
                 return;
             }
         }
-        if self.is_open() && !on_bar && !rect(s.screen.w * 0.5 - self.target.0 * 0.5, TOP, self.target.0, self.target.1).contains(x, y) {
+        if self.is_open() && !on_bar && !self.edge.island(s.screen, s.island_center, self.target).contains(x, y) {
             self.close(ui, s);
         }
     }

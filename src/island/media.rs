@@ -157,16 +157,25 @@ impl Compact for MediaCompact {
     fn width(&mut self, _ui: &mut Ui, _s: &State) -> f32 {
         346.0
     }
+    fn min_width(&self) -> Option<f32> {
+        Some(80.0)
+    }
+    fn side_height(&self) -> Option<f32> {
+        Some(72.0)
+    }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let live = live(ui);
         let on = ui.toggle_t("on", s.media.playing);
+        let side = s.cfg.edge.vertical();
         let mut q = r.inset_xy(8.0, 0.0);
-        let a = q.cut_left(28.0).center(28.0, 28.0);
-        cover(ui, a, 8.0, s, live);
+        let a = if side { r.center(32.0, 32.0).offset(0.0, -11.0) } else { q.cut_left(28.0).center(28.0, 28.0) };
+        let radius = if side { 11.0 } else { 8.0 };
+        cover(ui, a, radius, s, live);
         let hit = ui.interact("art", a.inset(-4.0));
         if hit.hover_t > 0.0 {
-            ui.fill(a, 8.0, black(0.55 * hit.hover_t));
-            play_glyph(ui, a.center(14.0, 14.0), on, white(0.95 * hit.hover_t));
+            ui.fill(a, radius, black(0.55 * hit.hover_t));
+            let size = a.w * (0.5 - 0.06 * hit.press_t);
+            play_glyph(ui, a.center(size, size), on, white(0.95 * hit.hover_t));
         }
         if hit.clicked {
             media::send(s, MediaCmd::PlayPause);
@@ -180,11 +189,17 @@ impl Compact for MediaCompact {
             }
             ui.repaint_after(t + GRACE - s.time + 0.01);
         }
-        q.cut_left(10.0);
         let (_, ch, h) = tint(ui, s).to_oklch();
-        let b = q.cut_right(24.0).left_center(18.5, 15.0);
+        let b = if side { r.center(18.5, 15.0).offset(0.0, 18.0) } else { q.cut_right(24.0).left_center(18.5, 15.0) };
         bars(ui, b, s, Color::from_oklch(0.68, ch.clamp(0.05, 0.13), h));
+        if side {
+            return;
+        }
+        q.cut_left(10.0);
         q.cut_right(12.0);
+        if q.w < 32.0 {
+            return;
+        }
         let change = swap(ui, |l| &mut l.title, &s.media.title, live);
         let t = TITLE.color(white(lerp(0.6, 0.95, on)));
         crossing(ui, &s.media.title, change, |ui, s| fading_text(ui, q, s, t));

@@ -1,6 +1,6 @@
 use super::{PAD, View, header};
 use crate::gfx::{Layer, T, icons};
-use crate::services::layouts::{CMD, LayoutCmd, Preset};
+use crate::services::layouts::{self, CMD, LayoutCmd, Preset};
 use crate::state::State;
 use crate::ui::*;
 use std::hash::Hash;
@@ -18,7 +18,11 @@ pub fn fit(w: f32, h: f32, aspect: f32) -> (f32, f32) {
 }
 /// Aspect ratio of the area windows are arranged in.
 pub fn work_aspect(s: &State) -> f32 {
-    (s.screen.w - 16.0).max(1.0) / (s.screen.h - crate::bar::TOP - crate::bar::H - 16.0).max(1.0)
+    let cfg = &s.cfg;
+    let gap = layouts::GAP / cfg.scale;
+    let inner = if cfg.show == crate::config::Show::Always && cfg.reserve_space { gap.max(8.0) } else { gap };
+    let (dx, dy) = cfg.edge.axes(2.0 * gap, crate::bar::TOP + cfg.edge.thickness() + gap + inner);
+    (s.screen.w - dx).max(1.0) / (s.screen.h - dy).max(1.0)
 }
 
 /// Draws window cells (fractions) inside a miniature screen. Cells slide when they change.
@@ -68,7 +72,7 @@ const FIELD: f32 = 42.0;
 
 /// Columns of tiles, tile size, miniature size.
 fn tiles(s: &State, w: f32) -> (usize, (f32, f32), (f32, f32)) {
-    let a = s.screen.w / s.screen.h.max(1.0);
+    let a = work_aspect(s);
     let n = if a > 2.6 { 2 } else { 3 };
     let tw = (w - GAP * (n - 1) as f32) / n as f32;
     let m = fit(tw - 24.0, if a < 1.0 { 84.0 } else { 62.0 }, a);
@@ -182,7 +186,7 @@ impl LayoutsView {
         let over = ui.enabled() && ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y));
         let h = ui.toggle_t(("over", &name), over || self.sel == Some(6 + i));
         ui.fill(r, 10.0, th.card.mix(th.card_hover, h).fade(1.0 - 0.25 * q.press_t));
-        let a = s.screen.w / s.screen.h.max(1.0);
+        let a = work_aspect(s);
         let m = fit(52.0, 28.0, a);
         let screen = r.left_center(68.0, r.h).center(m.0, m.1);
         ui.fill(screen, 3.0, black(0.28));

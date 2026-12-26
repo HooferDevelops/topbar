@@ -1,4 +1,4 @@
-use super::{H, Pill};
+use super::Pill;
 use crate::gfx::{Layer, T, icons};
 use crate::island::{Panel, clock};
 use crate::state::State;
@@ -33,6 +33,9 @@ impl Pill for Clocks {
         !clock::clocks(s).is_empty()
     }
     fn width(&mut self, ui: &mut Ui, s: &State) -> f32 {
+        if s.cfg.edge.vertical() {
+            return super::SIDE_W;
+        }
         let w: Vec<f32> = labels(s).iter().map(|l| width(ui, l)).collect();
         let all = w.iter().sum::<f32>() + BETWEEN * w.len().saturating_sub(1) as f32;
         12.0 + 16.0 + 7.0 + if all <= WIDE { all } else { w.iter().copied().fold(0.0, f32::max) } + 12.0
@@ -42,18 +45,41 @@ impl Pill for Clocks {
         if q.clicked {
             ui.cmd(Cmd::Toggle(Panel::Clocks));
         }
-        ui.fill(r, H * 0.5, white(0.05 * q.hover_t));
+        super::ram::hover(ui, r, q);
+        if r.w <= super::SIDE_W && r.h <= super::H {
+            ui.symbol(r, icons::GLOBE, 16.0, 1.0);
+            return;
+        }
         let list = labels(s);
+        if list.is_empty() {
+            return;
+        }
+        let vertical = s.cfg.edge.vertical();
         let mut c = r.inset_xy(12.0, 0.0);
         let icon = c.cut_left(16.0).center(16.0, 16.0);
         c.cut_left(7.0);
         let one = |ui: &mut Ui, x: f32, l: &(String, String)| {
+            if vertical {
+                let line = r.inset_xy(4., 0.).center(r.w - 8., 16.);
+                let (time, suffix) = l.1.split_once(' ').unwrap_or((&l.1, ""));
+                ui.text(line.offset(0., -9.), &l.0, T::new(11.).dim().center());
+                ui.rolling_text(
+                    ("time", &l.0),
+                    line.offset(0., 8.),
+                    &format!("{time}{}", suffix.chars().next().map_or(String::new(), |c| c.to_ascii_lowercase().to_string())),
+                    T::new(12.).semibold().center(),
+                );
+                return;
+            }
             let w = name(ui, &l.0);
             ui.text(rect(x, c.y, w, c.h), &l.0, T1);
             ui.rolling_text(("time", &l.0), rect(x + w + 4.0, c.y, 90.0, c.h), &l.1, T1);
         };
         let w: Vec<f32> = list.iter().map(|l| width(ui, l)).collect();
-        if w.iter().sum::<f32>() + BETWEEN * w.len().saturating_sub(1) as f32 <= WIDE {
+        if vertical && list.len() == 1 {
+            return one(ui, 0., &list[0]);
+        }
+        if !vertical && w.iter().sum::<f32>() + BETWEEN * w.len().saturating_sub(1) as f32 <= WIDE {
             ui.symbol(icon, icons::GLOBE, 16.0, 1.0);
             let mut x = c.x;
             for (l, w) in list.iter().zip(w) {
@@ -77,7 +103,9 @@ impl Pill for Clocks {
         ui.repaint_after(TURN - (s.time - self.since) + 0.01);
         // The globe and the text sit in the middle together.
         let pad = ui.spring("pad", (c.w - w[self.at]) * 0.5, Spring::SMOOTH);
-        ui.symbol(icon.offset(pad, 0.0), icons::GLOBE, 16.0, 1.0);
+        if !vertical {
+            ui.symbol(icon.offset(pad, 0.0), icons::GLOBE, 16.0, 1.0);
+        }
         for (i, l) in list.iter().enumerate() {
             let t = ui.spring(("on", i), (i == self.at) as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
             if t > 0.01 {

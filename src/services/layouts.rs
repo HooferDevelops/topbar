@@ -3,7 +3,7 @@
 //! One thread with a message loop. Hooks and timers exist only while a preset is active, so
 //! switched off this costs nothing.
 use crate::bus::{self, Chan};
-use crate::config;
+use crate::config::{self, Config, Edge};
 use crate::ui::{Rect, rect};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -148,6 +148,8 @@ pub fn demo() -> Layouts {
 
 // ---- geometry ----
 
+pub const GAP: f32 = 8.0;
+
 /// Pixel rect of a cell. `area` already excludes the outer gap.
 fn to_px(c: &Rect, area: &RECT, gap: i32) -> RECT {
     let x = |f: f32| area.left + (f as f64 * (area.right - area.left + gap) as f64).round() as i32;
@@ -215,7 +217,7 @@ fn was_resize(from: &RECT, to: &RECT) -> bool {
 struct Desk {
     mon: HMONITOR,
     full: RECT,
-    /// Free space below the bar, minus the outer gap.
+    /// Work area clear of the bar, minus the outer gap.
     area: RECT,
     gap: i32,
     scale: f32,
@@ -224,7 +226,8 @@ struct Desk {
 impl Desk {
     fn current() -> Option<Desk> {
         unsafe {
-            let mon = match crate::platform::main_window() {
+            let input = crate::platform::main_window();
+            let mon = match input {
                 Some(h) => MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY),
                 None => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
             };
@@ -234,15 +237,25 @@ impl Desk {
             }
             let (mut x, mut y) = (96, 96);
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-            let scale = x as f32 / 96.0;
-            let bar = i.rcMonitor.top + ((crate::bar::TOP + crate::bar::H) * scale * config::get().scale) as i32;
-            Desk::new(mon, i.rcMonitor, i.rcWork, bar, scale)
+            // The input window includes Topbar's own reservation, but excludes other app bars.
+            let mut screen = i.rcWork;
+            if let Some(h) = input {
+                GetWindowRect(h, &mut screen).ok()?;
+            }
+            Desk::new(mon, i.rcMonitor, i.rcWork, screen, x as f32 / 96.0, &config::get())
         }
     }
-    fn new(mon: HMONITOR, full: RECT, work: RECT, bar_bottom: i32, scale: f32) -> Option<Desk> {
-        let gap = (8.0 * scale).round() as i32;
-        // The bar's reservation already ends one gap below it.
-        let area = RECT { left: work.left + gap, top: work.top.max(bar_bottom + gap), right: work.right - gap, bottom: work.bottom - gap };
+    fn new(mon: HMONITOR, full: RECT, work: RECT, screen: RECT, scale: f32, cfg: &Config) -> Option<Desk> {
+        let gap = (GAP * scale).round() as i32;
+        let inset = ((crate::bar::TOP + cfg.edge.thickness()) * (scale * cfg.scale)).ceil() as i32 + gap;
+        let mut area = RECT { left: work.left + gap, top: work.top + gap, right: work.right - gap, bottom: work.bottom - gap };
+        // The shell reservation can already include the gap on this edge.
+        match cfg.edge {
+            Edge::Top => area.top = work.top.max(screen.top + inset),
+            Edge::Bottom => area.bottom = work.bottom.min(screen.bottom - inset),
+            Edge::Left => area.left = work.left.max(screen.left + inset),
+            Edge::Right => area.right = work.right.min(screen.right - inset),
+        }
         (area.right - area.left > 200 && area.bottom - area.top > 200).then_some(Desk { mon, full, area, gap, scale })
     }
     fn aspect(&self) -> f32 {
@@ -1055,7 +1068,7 @@ mod tests {
         for (w, h, scale) in [(1920, 1080, 1.0), (2560, 1440, 1.25), (5120, 1440, 1.5), (1080, 1920, 1.0)] {
             let full = r(-w, 0, 0, h);
             let work = r(-w, (52.0 * scale) as i32, 0, h);
-            let d = Desk::new(HMONITOR::default(), full, work, (44.0 * scale) as i32, scale).unwrap();
+            let d = Desk::new(HMONITOR::default(), full, work, full, scale, &Config::default()).unwrap();
             for p in Preset::ALL {
                 for n in 1..=12 {
                     let px: Vec<RECT> = p.cells(n, d.aspect()).iter().map(|c| to_px(c, &d.area, d.gap)).collect();
@@ -1077,10 +1090,30 @@ mod tests {
     #[test]
     fn desk_leaves_room_for_the_bar() {
         let full = r(0, 0, 1920, 1080);
-        // Space reserved, and not reserved.
-        assert_eq!(Desk::new(HMONITOR::default(), full, r(0, 52, 1920, 1040), 44, 1.0).unwrap().area, r(8, 52, 1912, 1032));
-        assert_eq!(Desk::new(HMONITOR::default(), full, r(0, 0, 1920, 1080), 44, 1.0).unwrap().area, r(8, 52, 1912, 1072));
-        assert!(Desk::new(HMONITOR::default(), full, r(0, 0, 100, 100), 44, 1.0).is_none());
+        let screen = r(0, 0, 1920, 1040); // Windows taskbar at the bottom.
+        for (edge, reserved, expected) in [
+            (Edge::Top, r(0, 52, 1920, 1040), r(8, 52, 1912, 1032)),
+            (Edge::Bottom, r(0, 0, 1920, 988), r(8, 8, 1912, 988)),
+            (Edge::Left, r(70, 0, 1920, 1040), r(70, 8, 1912, 1032)),
+            (Edge::Right, r(0, 0, 1850, 1040), r(8, 8, 1850, 1032)),
+        ] {
+            let cfg = Config { edge, ..Default::default() };
+            for work in [screen, reserved] {
+                let d = Desk::new(HMONITOR::default(), full, work, screen, 1.0, &cfg).unwrap();
+                assert_eq!(d.area, expected, "{edge:?}, {work:?}");
+            }
+        }
+        let tiny = r(0, 0, 100, 100);
+        assert!(Desk::new(HMONITOR::default(), full, tiny, tiny, 1.0, &Config::default()).is_none());
+    }
+
+    #[test]
+    fn desk_respects_the_taskbar_and_ui_scale_on_a_secondary_monitor() {
+        let full = r(-1920, -240, 0, 840);
+        let screen = r(-1880, -240, 0, 840);
+        let cfg = Config { edge: Edge::Left, scale: 1.2, ..Default::default() };
+        let d = Desk::new(HMONITOR::default(), full, screen, screen, 1.25, &cfg).unwrap();
+        assert_eq!(d.area, r(-1777, -230, -10, 830));
     }
 
     #[test]

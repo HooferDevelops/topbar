@@ -15,8 +15,9 @@ pub struct App {
     pub s: State,
     bar: Bar,
     pub island: Island,
-    /// How far, in pixels, the frame is drawn below where it appears.
-    pub lift: f32,
+    /// Pixel origin of the cropped swapchain in the UI and on the captured monitor.
+    pub crop: (f32, f32),
+    pub glass_origin: (f32, f32),
     shapes: Vec<Shape>,
     theme_key: (Option<Color>, String, f32),
     font: String,
@@ -35,7 +36,18 @@ pub enum Outside {
 impl App {
     pub fn new(gfx: Gfx, s: State) -> App {
         let font = s.cfg.font.clone();
-        App { ui: Ui::new(gfx), s, bar: Bar::default(), island: Island::default(), lift: 0.0, shapes: vec![], theme_key: (None, String::new(), -1.0), font, theme_fade: None }
+        App {
+            ui: Ui::new(gfx),
+            s,
+            bar: Bar::default(),
+            island: Island::default(),
+            crop: (0., 0.),
+            glass_origin: (0., 0.),
+            shapes: vec![],
+            theme_key: (None, String::new(), -1.0),
+            font,
+            theme_fade: None,
+        }
     }
 
     fn refresh_theme(&mut self) {
@@ -103,9 +115,10 @@ impl App {
         }
 
         self.shapes.clear();
-        self.island.layout(ui, s, &mut self.shapes);
+        let lengths = self.island.measure(ui, s, &mut self.bar);
         ui.ambient = ui.input.mouse.is_none() && !self.island.moving();
-        self.bar.layout(ui, s, self.island.target_w(), self.island.now_w(), &mut self.shapes);
+        s.island_center = self.bar.layout(ui, s, lengths, &mut self.shapes);
+        self.island.layout(ui, s, &mut self.shapes);
     }
 
     pub fn paint(&mut self, sf: &Surface, bg: Option<&Image>) -> Result<Vec<Outside>> {
@@ -127,14 +140,16 @@ impl App {
         let glass = s.cfg.style == Style::Glass && ready;
         let on = ui.spring("glass-style", glass as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
         let tint = ui.spring("glass-tint", s.cfg.tint, Spring::QUICK).clamp(0.0, 1.0);
-        let glass = ui.backdrop.as_ref().filter(|_| ready && on > 0.0).map(|back| Glass { back, on, tint, lift: self.lift });
-        ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade(), glass);
+        let glass = ui.backdrop.as_ref().filter(|_| ready && on > 0.0).map(|back| Glass { back, on, tint, origin: self.glass_origin });
+        ui.shapes.draw(&ui.imm, &sf.rtv, sf.size, scale, &self.shapes, self.bar.edge_fade(), glass, self.crop, s.cfg.edge.vertical());
         if !s.demo && bg.is_none() && s.cfg.style != Style::Glass && on == 0.0 {
             ui.backdrop = None;
         }
         ui.begin(&sf.bmp, scale);
-        self.bar.paint(ui, s);
-        self.island.paint(ui, s);
+        ui.layer(crate::gfx::Layer { offset: (-self.crop.0 / scale, -self.crop.1 / scale), ..Default::default() }, |ui| {
+            self.bar.paint(ui, s);
+            self.island.paint(ui, s);
+        });
         if s.edit_bar && ui.key(vk::ESC) {
             s.edit_bar = false;
         }
@@ -162,9 +177,10 @@ impl App {
                 Cmd::Quit => out.push(Outside::Quit),
             }
         }
-        if let Some((x, y)) = ui.swipe_up()
+        if let Some((x, y)) = ui.swipe_out()
             && !ui.input.drag_over
-            && (self.bar.targets().any(|r| r.contains(x, y)) || self.island.targets(s).any(|(r, _)| r.contains(x, y) && y < r.y + island::PAD + island::HEADER_HEIGHT))
+            && (self.bar.targets().any(|r| r.contains(x, y))
+                || self.island.targets(s).enumerate().any(|(i, (r, _))| r.contains(x, y) && ((i == 0 && !self.island.is_open()) || y < r.y + island::PAD + island::HEADER_HEIGHT)))
         {
             self.island.close_popover(ui);
             self.island.close(ui, s);
@@ -183,8 +199,14 @@ impl App {
     }
     /// The strip of screen the closed bar takes up.
     pub fn place(&self) -> Rect {
-        let half = self.bar.reach().max(100.0).min(self.s.screen.w * 0.5);
-        rect(self.s.screen.w * 0.5 - half, 0.0, half * 2.0, bar::TOP + bar::H)
+        let (edge, screen) = (self.s.cfg.edge, self.s.screen);
+        let c = self.s.island_center;
+        if c <= 0.0 {
+            // A hidden bar can change edges before the next frame measures it.
+            return edge.place(screen, 0.0, 0.0, 2.0 * edge.middle(screen), bar::TOP + edge.thickness());
+        }
+        let strip = edge.place(screen, c - 100.0, 0.0, 200.0, bar::TOP + edge.thickness());
+        self.bar.targets().fold(strip, |area, pill| area.union(&pill)).intersect(&rect(0.0, 0.0, screen.w, screen.h))
     }
     pub fn urgent(&self) -> bool {
         self.island.urgent(&self.s)
@@ -195,6 +217,8 @@ impl App {
     }
     /// Resting clickable areas (rect, radius).
     pub fn regions(&self) -> Vec<(Rect, f32)> {
-        self.bar.targets().map(|r| (r, bar::H * 0.5)).chain(self.island.targets(&self.s)).collect()
+        let pills = self.bar.targets().map(|r| (r, bar::radius(r)));
+        let badges = self.bar.targets().filter(|_| self.s.edit_bar).map(|r| (bar::remove_badge(r), 8.0));
+        pills.chain(badges).chain(self.island.targets(&self.s)).collect()
     }
 }

@@ -105,10 +105,11 @@ impl WindowTarget {
         }
         Ok(self.surface.as_ref().unwrap())
     }
-    /// Shows the content this many pixels higher.
-    pub fn lift(&self, px: f32) -> Result<()> {
+    /// Position of the surface inside the view window, in pixels.
+    pub fn offset(&self, (x, y): (f32, f32)) -> Result<()> {
         unsafe {
-            self.comp.2.SetOffsetY2(-px)?;
+            self.comp.2.SetOffsetX2(x)?;
+            self.comp.2.SetOffsetY2(y)?;
             self.comp.0.Commit()?;
         }
         Ok(())

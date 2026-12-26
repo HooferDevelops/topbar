@@ -1,7 +1,7 @@
 use super::{PAD, View};
-use crate::bar::tray::{Icons, drag, ghost, under};
+use crate::bar::tray::{Icons, drag, ghost};
 use crate::gfx::T;
-use crate::services::tray::{CMD, Click, TrayCmd, TrayIcon};
+use crate::services::tray::TrayIcon;
 use crate::state::State;
 use crate::ui::*;
 
@@ -78,16 +78,6 @@ impl View for TrayView {
             self.icons.show(ui, s, grid, &want, (CELL, CELL), ICON, sel, false);
         }
 
-        if let (Some(key), Some(i)) = (sel, self.sel) {
-            let (x, y) = place(i);
-            let at = under(s, rect(grid.x + x, grid.y + y, 0.0, 0.0).center(ICON, ICON));
-            if ui.key(vk::ENTER) {
-                CMD.send(TrayCmd::Click(key, Click::Left, at));
-            }
-            if ui.key(vk::MENU) {
-                CMD.send(TrayCmd::Click(key, Click::Right, at));
-            }
-        }
         ghost(ui, s);
         drag(ui, s, false);
     }
