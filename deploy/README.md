@@ -77,7 +77,7 @@ The [workflow](../.github/workflows/build.yml) tests branch pushes and pull requ
 
 | Stage | Result |
 | --- | --- |
-| Windows | A fresh x64 MSVC release build with the public key and HTTPS host embedded. Tag builds skip caches. |
+| Windows | Lint, tests and the x64 MSVC build run in parallel. Signing waits for all three. Tag and automatic releases skip caches and embed the public key and HTTPS host. |
 | Sign | An isolated job signs the version, target, issue time, byte count and SHA-256 digest with Ed25519. It produces the `signed-update` artifact and records the executable hash in the job summary. |
 | Image | A Linux amd64 Nginx image serves exactly `/latest.json` and `/topbar.exe`. CI compares both responses to the signed artifact before pushing `ghcr.io/<owner>/<repo>-updates:vX.Y.Z`. |
 | Deploy | The job publishes a digest-pinned `compose.yaml` on the dedicated `topbar-deploy` branch. Portainer polls that branch and pulls each new image. GitHub has no Portainer token, webhook or server login. |
@@ -258,4 +258,4 @@ Quit any existing copy before replacing it. Use a private local directory writab
 - **Restart** when the new version appears. The worker uses [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) with a same-directory backup. The running process continues using its old image. Turning off automatic updates prevents future installations. It does not undo a completed replacement.
 - **Recover** by quitting Topbar, setting `auto_update = false` in `config.toml`, moving the faulty executable aside and renaming `topbar.exe.previous` back to `topbar.exe`. Publish a corrected higher version and enable checks again. Keep the `.previous` filename reserved for the rolling backup.
 - **Diagnose** failures in `%USERPROFILE%\.topbar\topbar.log`. Check the system clock, TLS certificate, host, proxy, permissions, and Portainer stack status. Debug builds, simulations, elevated processes and unconfigured builds skip the updater.
-- **Maintain** the pinned GitHub Actions and Nginx digest with reviewed dependency updates. Run `node --test deploy/test.mjs` and `cargo test --locked` locally. The workflow also tests the signer against the Rust verifier and runs the container checks on GitHub.
+- **Maintain** the pinned GitHub Actions and Nginx digest with reviewed dependency updates. Run `node --test deploy/test.mjs` and `cargo test --locked` locally. For a faster clean build, use `cargo test --profile ci --locked`. The workflow also tests the signer against the Rust verifier and runs the container checks on GitHub.

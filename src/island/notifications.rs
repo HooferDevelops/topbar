@@ -757,8 +757,15 @@ mod tests {
         /// Runs frames for `secs` and returns the titles shown, in order.
         fn run(&mut self, secs: f64) -> Vec<String> {
             let mut seen: Vec<String> = vec![];
-            for _ in 0..(secs * 60.0).round() as usize {
-                self.app.s.now += Duration::microseconds(16_667);
+            let mut left = (secs * 60.0).round() as i64;
+            while left > 0 {
+                // Draw new input immediately. Between animations, sleep until the next repaint like the window loop.
+                let ui = &mut self.app.ui;
+                let (animating, at) = ui.wants();
+                let ticks = if seen.is_empty() || animating { 1 } else { (((at - ui.time) * 60.0).ceil() as i64).clamp(1, left) };
+                left -= ticks;
+                ui.time += (ticks - 1) as f64 / 60.0;
+                self.app.s.now += Duration::microseconds(16_667 * ticks);
                 self.app.frame(&self.target.surface, 1.0, 1.0 / 60.0, None).unwrap();
                 let s = &self.app.s;
                 let now = s.notes.popup.as_ref().filter(|p| s.island_busy && s.time < p.1).map_or(String::new(), |p| p.0.title.clone());

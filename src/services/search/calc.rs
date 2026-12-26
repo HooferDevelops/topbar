@@ -1144,16 +1144,24 @@ mod tests {
             "1", "2.5", "(", ")", "+", "-", "*", "/", "%", "^", "!", "of", "in", "ft", "m", "sqrt", "0x", ",", "'", "\"", "e", "days", "until", "24", "dec", "pi", "²", "é", "漢",
             "<<", " ",
         ];
-        for a in parts {
-            for b in parts {
-                for c in parts {
-                    for d in parts {
-                        let _ = run(&format!("{a}{b}{c}{d}"));
+        let check = |starts: &[&str]| {
+            for a in starts {
+                for b in parts {
+                    for c in parts {
+                        for d in parts {
+                            let _ = run(&format!("{a}{b}{c}{d}"));
+                        }
+                        let _ = run(&format!("{a} {b} {c}"));
                     }
-                    let _ = run(&format!("{a} {b} {c}"));
                 }
             }
-        }
+        };
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        std::thread::scope(|scope| {
+            for starts in parts.chunks(parts.len().div_ceil(workers)) {
+                scope.spawn(move || check(starts));
+            }
+        });
         let _ = run(&"(".repeat(199));
         let _ = run(&"-".repeat(199));
         let _ = run("99999999999999999999999999999999999999999*2");

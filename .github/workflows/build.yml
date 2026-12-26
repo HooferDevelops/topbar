@@ -23,13 +23,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows:
+  source:
     if: github.event_name != 'workflow_dispatch' || !inputs.verify_public
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     outputs:
       auto: ${{ steps.release.outputs.auto }}
       tag: ${{ steps.release.outputs.tag }}
+      compose_only: ${{ steps.release.outputs.compose_only }}
+      update_host: ${{ steps.release.outputs.update_host }}
+      update_key: ${{ steps.release.outputs.update_key }}
     env:
       AUTO_RELEASE: >-
         ${{ vars.TOPBAR_AUTO_OWNER_ID != '' && github.ref == 'refs/heads/main' &&
@@ -39,6 +42,7 @@ jobs:
         github.ref_protected && github.repository_owner_id == github.actor_id)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type == 'tag' || env.AUTO_RELEASE == 'true'
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -60,9 +64,8 @@ jobs:
           if ($env:AUTO_RELEASE -ne 'true' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must match Cargo.toml' }
           if ([int[]]$version.Split('.') -gt 65535) { throw 'Invalid Windows version' }
           if ($env:TOPBAR_UPDATE_KEY -cnotmatch '^[0-9a-f]{64}$' -or $env:TOPBAR_UPDATE_HOST -cnotmatch '^[a-z0-9.-]+$') { throw 'Invalid update configuration' }
-          "TOPBAR_UPDATE_HOST=$env:TOPBAR_UPDATE_HOST" >> $env:GITHUB_ENV
-          "TOPBAR_UPDATE_KEY=$env:TOPBAR_UPDATE_KEY" >> $env:GITHUB_ENV
-          "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
+          "update_host=$env:TOPBAR_UPDATE_HOST" >> $env:GITHUB_OUTPUT
+          "update_key=$env:TOPBAR_UPDATE_KEY" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
           "auto=$env:AUTO_RELEASE" >> $env:GITHUB_OUTPUT
           if ($env:AUTO_RELEASE -eq 'true' -and $env:BEFORE_SHA -match '^[a-f0-9]{40}$' -and $env:BEFORE_SHA -notmatch '^0+$' -and (git branch -r --list origin/topbar-deploy)) {
@@ -77,56 +80,75 @@ jobs:
             }
           }
 
+  windows:
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        task: ${{ fromJSON(needs.source.outputs.compose_only == 'true' && '["deploy-tests"]' || '["lint","test","build"]') }}
+    env:
+      TOPBAR_UPDATE_HOST: ${{ needs.source.outputs.update_host }}
+      TOPBAR_UPDATE_KEY: ${{ needs.source.outputs.update_key }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Rust
-        if: steps.release.outputs.compose_only != 'true'
+        if: matrix.task != 'deploy-tests'
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup toolchain install stable --profile minimal ${{ matrix.task == 'lint' && '--component rustfmt,clippy' || '' }}
           rustup default stable
           "rust=$(rustc --version)" >> $env:GITHUB_ENV
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref_type != 'tag' && env.AUTO_RELEASE != 'true'
+        if: github.ref_type != 'tag' && needs.source.outputs.auto != 'true'
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-${{ env.rust }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ env.rust }}-
+          key: ${{ runner.os }}-${{ matrix.task }}-${{ env.rust }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ matrix.task }}-${{ env.rust }}-
 
       - name: Format
-        if: steps.release.outputs.compose_only != 'true'
+        if: matrix.task == 'lint'
         run: cargo fmt --check
 
       - name: Clippy
-        if: steps.release.outputs.compose_only != 'true'
-        run: cargo clippy --locked --all-targets -- -D warnings -A clippy::style -A clippy::complexity
+        if: matrix.task == 'lint'
+        run: cargo clippy --profile ci --locked --all-targets -- -D warnings -A clippy::style -A clippy::complexity
 
       - name: Test signing and deployment in a temporary Git repository
+        if: matrix.task == 'lint' || matrix.task == 'deploy-tests'
         run: node --test deploy/test.mjs
 
       - name: Test
-        if: steps.release.outputs.compose_only != 'true'
+        if: matrix.task == 'test'
         run: |
           $env:TOPBAR_TEST_FEED = Join-Path $env:RUNNER_TEMP 'test-update'
           node deploy/release.mjs fixture $env:TOPBAR_TEST_FEED
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked
+          cargo test --profile ci --locked
 
       - name: Build
-        if: steps.release.outputs.compose_only != 'true'
+        if: matrix.task == 'build'
         run: cargo build --locked --release
 
       - name: Check Windows release metadata
-        if: github.ref_type == 'tag' || (env.AUTO_RELEASE == 'true' && steps.release.outputs.compose_only != 'true')
+        if: matrix.task == 'build' && (github.ref_type == 'tag' || needs.source.outputs.auto == 'true')
         run: |
+          if (!$env:TOPBAR_UPDATE_HOST -or !$env:TOPBAR_UPDATE_KEY) { throw 'Missing validated update configuration' }
           $file = (Get-Item target/release/topbar.exe).VersionInfo
           if ($file.ProductName -cne 'Topbar' -or "v$($file.FileVersion)" -cne $env:RELEASE_TAG) {
             throw 'The built executable does not match the release version'
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.release.outputs.compose_only != 'true'
+        if: matrix.task == 'build'
         with:
           name: topbar
           retention-days: 3
@@ -165,20 +187,20 @@ jobs:
 
   auto:
     if: >-
-      needs.windows.outputs.auto == 'true' &&
+      needs.source.outputs.auto == 'true' &&
       (github.event.repository.private || (vars.TOPBAR_PUBLIC_READY == 'true' &&
       github.ref_protected && github.repository_owner_id == github.actor_id)) &&
       github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.actor_id == vars.TOPBAR_AUTO_OWNER_ID && github.triggering_actor == github.actor
-    needs: windows
+    needs: [source, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       release: ${{ steps.version.outputs.release }}
       refresh: ${{ steps.version.outputs.refresh }}
-      tag: ${{ needs.windows.outputs.tag }}
+      tag: ${{ needs.source.outputs.tag }}
     env:
-      RELEASE_TAG: ${{ needs.windows.outputs.tag }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check for a new release or a Compose-only change
