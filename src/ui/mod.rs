@@ -11,7 +11,7 @@ pub mod widgets;
 pub use anim::{Anim, Spring};
 pub use color::{Color, black, hex, white};
 pub use geom::{Rect, lerp, rect};
-pub use input::{Input, Key, vk};
+pub use input::{Input, Key, Pan, vk};
 pub use menu::{Item, Menu};
 pub use textedit::EditOpts;
 pub use theme::Theme;
@@ -75,6 +75,7 @@ struct Memory {
     scrolls: Vec<(u64, Rect)>,
     hot: u64,
     hot_scroll: u64,
+    pan: Option<(u64, f32)>,
     active: u64,
     press_at: (f32, f32),
     anims: HashMap<u64, (Anim, u64)>,
@@ -156,6 +157,7 @@ impl Ui {
         let top = |v: &[(u64, Rect)], p: Option<(f32, f32)>| p.and_then(|(x, y)| v.iter().rev().find(|h| h.1.contains(x, y))).map_or(0, |h| h.0);
         m.hot = top(&m.hits, self.input.mouse);
         m.hot_scroll = top(&m.scrolls, self.input.mouse);
+        m.pan = self.input.pan.map(|p| (top(&m.scrolls, Some(p.start)), p.dy));
         m.hits.clear();
         m.scrolls.clear();
         m.focus_seen = false;
@@ -347,6 +349,14 @@ impl Ui {
         self.layer(Layer { clip: Some((r, radius)), ..Default::default() }, f)
     }
 
+    /// A gesture that began in a scrollable list belongs to that list, even at its limit.
+    pub(crate) fn swipe_up(&self) -> Option<(f32, f32)> {
+        match (self.input.pan, self.mem.pan) {
+            (Some(Pan { start, swipe_up: true, .. }), Some((0, _))) => Some(start),
+            _ => None,
+        }
+    }
+
     /// Vertical scroll region. `f` receives the content rect, already offset, `content_h` tall.
     pub fn scroll(&mut self, id: impl Hash, r: Rect, content_h: f32, f: impl FnOnce(&mut Ui, Rect)) {
         let id = self.id(id);
@@ -358,10 +368,11 @@ impl Ui {
             self.mem.scrolls.push((id, c));
         }
         let wheel = if self.mem.hot_scroll == id { std::mem::take(&mut self.input.wheel) } else { 0.0 };
+        let pan = self.mem.pan.filter(|(target, _)| *target == id).map_or(0.0, |(_, dy)| dy);
         let t = {
             let e = self.mem.anims.entry(target_id).or_insert((Anim::at(0.0), frame));
             e.1 = frame;
-            e.0.v = (e.0.v - wheel * 64.0).clamp(0.0, max);
+            e.0.v = (e.0.v - wheel * 64.0 - pan).clamp(0.0, max);
             e.0.target = e.0.v;
             e.0.v
         };

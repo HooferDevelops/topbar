@@ -32,14 +32,23 @@ Use **Settings → About** to turn off automatic updates or check now. When a re
 
 | | |
 |---|---|
-| Click the island | Dashboard, or whatever is playing, ringing or running |
-| Click a pill | Its panel |
-| Right-click a pill or the island | Settings, Edit bar, Restart, Quit |
+| Swipe down from the top edge or hold there briefly | Reveal Topbar on its display |
+| Swipe up on a pill, the island or a panel header | Close open panels and menus, then hide the bar unless pinned |
+| Slide a finger up or down in a list | Scroll |
+| Tap or click the island | Dashboard, or whatever is playing, ringing or running |
+| Tap or click a pill | Its panel |
+| Press and hold or right-click a pill or the island | Settings, Edit bar, Restart, Quit |
 | Right-click a running app | *Close* or *Close all* requests a normal close. *End task* force-quits the app without prompting to save. |
 | `Alt+Space` | Launcher; the shortcut can be changed, or be the Windows key |
 | `Esc` | Back, close |
 | `Up` `Down` `Enter` | Move through lists and menus |
 | `Ctrl+Enter` in the launcher | Run as administrator |
+
+On a touchscreen, start at the top edge, away from the mouse pointer. A short downward swipe works at any speed. Lift your finger, then tap a control. The bar stays visible for at least five seconds and follows longer Windows notification timeouts. Each touch gives you more time.
+
+Swipe up to dismiss the bar immediately. In **Auto** mode this also works on a clear desktop when touch reveal is enabled. In **Always** mode the panels close and the bar stays visible, except when set to hide in fullscreen. Swipes that start in a scrollable list keep scrolling that list.
+
+Under **Settings → General**, turn off **Swipe or hold at top edge** to leave the edge free for other apps. To keep the bar in reach without a gesture, set **Show bar** to **Always** and turn off **Hide in fullscreen**.
 
 *Edit bar*: drag pills to reorder them or to move them across, `x` hides one, `+` brings one back. The same can be done under Settings, Bar.
 
@@ -128,7 +137,8 @@ Everything is in the Settings panel. Edits to `config.toml` apply as soon as it 
 | `celsius` | from Windows | |
 | `week_start` | from Windows | 0 Sunday, 1 Monday |
 | `monitor` | `0` | 0 is the main display |
-| `show` | `"auto"` | `"auto"` hides the bar while a window is in its place, `"always"` keeps it, `"hover"` hides it all the time. Touching the top edge of the screen in the middle brings a hidden bar back |
+| `show` | `"auto"` | `"auto"` hides the bar while a window is in its place, `"always"` keeps it, `"hover"` hides it until needed. Rest the mouse at the top edge near the middle to reveal it |
+| `touch_reveal` | `true` | Swipe down or hold along the top edge of the selected touchscreen to reveal a hidden bar |
 | `reserve_space` | `true` | Keep windows below the bar; only with `show = "always"` |
 | `hide_taskbar` | `false` | |
 | `tray` | `true` | Show other programs' tray icons |

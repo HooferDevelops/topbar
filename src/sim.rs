@@ -9,7 +9,7 @@
 //!   live                                            real services instead of sample data
 //!   wait SECS | rest SECS                         (rest also reports what kept drawing during that time)
 //!   move X Y | leave | click X Y | rclick X Y | mclick X Y | dclick X Y
-//!   down X Y | up X Y | wheel NOTCHES
+//!   down X Y | up X Y | wheel NOTCHES | pan X Y DY  (one complete stroke, positive down)
 //!   type TEXT | key [ctrl+][shift+][alt+]NAME       (esc enter tab up down left right home end back delete, or a letter)
 //!   open PANEL | close
 //!   media on|off|pause | note TITLE|BODY | code DIGITS | osd volume|muted|brightness 0..1
@@ -226,6 +226,10 @@ pub fn run(script: &str) -> Result<()> {
             }
             "wheel" => {
                 sim.app.ui.input.wheel = n[0];
+                sim.step()?;
+            }
+            "pan" => {
+                sim.app.ui.input.pan = Some(Pan { start: (n[0], n[1]), dy: n[2], swipe_up: Pan::upward(0.0, n[2], n[1] + n[2]) });
                 sim.step()?;
             }
             "type" => {

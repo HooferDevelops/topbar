@@ -1,4 +1,5 @@
 //! When the bar is on the screen: out of the way of windows, and back for the pointer.
+use crate::config::{Config, Show};
 use crate::services::apps::windows_over;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
@@ -50,8 +51,10 @@ fn fullscreen_app(f: HWND, mon: &RECT) -> bool {
 }
 
 pub fn pointer() -> Option<(i32, i32)> {
-    let mut p = POINT::default();
-    unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y))
+    // A tap leaves the suppressed cursor parked under the finger, sometimes indefinitely.
+    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut c) }.ok()?;
+    (c.flags.0 & CURSOR_SUPPRESSED.0 == 0).then_some((c.ptScreenPos.x, c.ptScreenPos.y))
 }
 
 /// The pointer at the top edge is meant for the bar, not for the program below.
@@ -65,10 +68,15 @@ pub fn asks(cover: Cover) -> bool {
         if cover != Cover::Fullscreen {
             return true;
         }
-        // Games hide the pointer while it steers. Ones that own the display would be thrown out of it.
+        // Games hide the pointer while it steers.
         let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-        GetCursorInfo(&mut c).is_ok() && c.flags.0 & CURSOR_SHOWING.0 != 0 && SHQueryUserNotificationState().is_ok_and(|s| s != QUNS_RUNNING_D3D_FULL_SCREEN)
+        GetCursorInfo(&mut c).is_ok() && c.flags.0 & CURSOR_SHOWING.0 != 0 && allows_overlay(cover)
     }
+}
+
+/// Don't put a topmost window in front of a game that owns the display.
+pub fn allows_overlay(cover: Cover) -> bool {
+    cover != Cover::Fullscreen || unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s != QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// How long the bar stays after it was last needed.
@@ -81,8 +89,9 @@ pub struct Look {
     pub away: bool,
     /// The pointer rests at the top edge.
     pub edge: bool,
-    /// The bar is in use, or has something to say.
+    /// The bar is in use.
     pub needed: bool,
+    pub urgent: bool,
     pub cover: Cover,
 }
 
@@ -90,15 +99,40 @@ pub struct Reveal {
     shown: bool,
     used: f64,
     edge: Option<f64>,
+    touch_until: f64,
+    dismissed: bool,
+    muted_urgent: bool,
 }
 
 impl Default for Reveal {
     fn default() -> Self {
-        Reveal { shown: true, used: 0.0, edge: None }
+        Reveal { shown: true, used: 0.0, edge: None, touch_until: 0.0, dismissed: false, muted_urgent: false }
     }
 }
 
 impl Reveal {
+    pub fn away(&self, cfg: &Config, cover: Cover) -> bool {
+        match cfg.show {
+            Show::Always => cfg.hide_in_fullscreen && cover == Cover::Fullscreen,
+            Show::Auto => cover != Cover::Desktop || (self.dismissed && cfg.touch_reveal),
+            Show::Hover => true,
+        }
+    }
+
+    /// Leave the actual visibility transition to step so the windows slide and swap input.
+    pub fn dismiss(&mut self, urgent: bool) {
+        self.touch_until = 0.0;
+        self.used = f64::NEG_INFINITY;
+        self.edge = None;
+        self.dismissed = true;
+        self.muted_urgent = urgent;
+    }
+
+    /// Leave time to lift the finger, read the bar and make a separate tap.
+    pub fn touch(&mut self, t: f64, seconds: u32) {
+        self.touch_until = t + f64::from(seconds.max(5));
+    }
+
     /// Whether the bar should be on the screen now; `t` in seconds.
     pub fn step(&mut self, t: f64, l: Look) -> bool {
         // Long enough for a throw at a tab or a close button to pass.
@@ -107,13 +141,21 @@ impl Reveal {
         if !l.edge {
             self.edge = None;
         }
-        if !l.away || l.needed || (l.edge && (self.shown || t - since >= dwell)) {
+        self.muted_urgent &= l.urgent;
+        let edge = l.edge && (self.accepts_hover() || t - since >= dwell);
+        if !l.away || l.needed || (l.urgent && !self.muted_urgent) || edge {
             self.shown = true;
             self.used = t;
+        } else if t < self.touch_until {
+            self.shown = true;
         } else if t - self.used > LINGER {
             self.shown = false;
         }
+        self.dismissed &= !self.shown;
         self.shown
+    }
+    pub fn accepts_hover(&self) -> bool {
+        self.shown && !self.dismissed
     }
     pub fn shown(&self) -> bool {
         self.shown
@@ -164,9 +206,83 @@ mod tests {
     }
 
     #[test]
+    fn touch_reveals_without_hover_and_renews_time_for_the_next_tap() {
+        let away = Look { away: true, cover: Cover::Window, ..Default::default() };
+        let mut r = Reveal::default();
+        assert!(!r.step(1.0, away));
+        r.touch(2.0, 0);
+        assert!(r.step(2.0, away));
+        assert!(r.step(6.99, away));
+        r.touch(6.99, 15);
+        assert!(r.step(21.98, away));
+        assert!(!r.step(22.0, away));
+        assert!(!r.step(23.0, Look { edge: true, ..away }));
+    }
+
+    #[test]
+    fn dismiss_cancels_the_timeout_and_requires_a_fresh_reveal() {
+        let cfg = Config { show: Show::Hover, ..Default::default() };
+        let mut r = Reveal::default();
+        let away = Look { away: r.away(&cfg, Cover::Window), cover: Cover::Window, ..Default::default() };
+        r.touch(2.0, 30);
+        assert!(r.step(2.0, Look { needed: true, ..away }));
+        r.dismiss(false);
+        assert!(!r.accepts_hover());
+        let edge = Look { edge: true, ..away };
+        assert!(!r.step(2.01, edge));
+        assert!(!r.step(2.10, edge));
+        assert!(r.step(2.14, edge));
+        assert!(!r.step(2.51, away), "the old touch timeout must not resume");
+        r.touch(2.52, 5);
+        assert!(r.step(2.52, away));
+    }
+
+    #[test]
+    fn auto_can_be_tucked_away_on_the_desktop_but_always_stays_pinned() {
+        let mut cfg = Config::default();
+        let mut r = Reveal::default();
+        assert!(!r.away(&cfg, Cover::Desktop));
+        r.dismiss(false);
+        let desktop = Look { away: r.away(&cfg, Cover::Desktop), ..Default::default() };
+        assert!(!r.step(0.1, desktop));
+        assert!(r.away(&cfg, Cover::Desktop));
+        assert!(r.step(0.2, Look { needed: true, ..desktop }));
+        assert!(!r.away(&cfg, Cover::Desktop));
+
+        cfg.show = Show::Always;
+        r.dismiss(false);
+        assert!(r.step(0.3, Look { away: r.away(&cfg, Cover::Window), ..Default::default() }));
+        assert!(r.away(&cfg, Cover::Fullscreen));
+        cfg.hide_in_fullscreen = false;
+        assert!(!r.away(&cfg, Cover::Fullscreen));
+    }
+
+    #[test]
+    fn dismiss_skips_the_current_alert_but_not_the_next_one() {
+        let mut r = Reveal::default();
+        let alert = Look { away: true, urgent: true, ..Default::default() };
+        r.dismiss(true);
+        assert!(!r.step(2.0, alert));
+        assert!(!r.step(2.1, Look { urgent: false, ..alert }));
+        assert!(r.step(2.2, alert));
+    }
+
+    #[test]
+    fn a_panel_can_outlast_touch_then_hide_normally() {
+        let away = Look { away: true, cover: Cover::Fullscreen, ..Default::default() };
+        let mut r = Reveal::default();
+        assert!(!r.step(1.0, away));
+        r.touch(2.0, 5);
+        assert!(r.step(2.0, away));
+        assert!(r.step(30.0, Look { needed: true, ..away }));
+        assert!(r.step(30.25, away));
+        assert!(!r.step(30.4, away));
+    }
+
+    #[test]
     fn full_screen_programs_need_a_longer_wait() {
         let mut r = Reveal { shown: false, ..Default::default() };
-        let l = Look { away: true, edge: true, needed: false, cover: Cover::Fullscreen };
+        let l = Look { away: true, edge: true, cover: Cover::Fullscreen, ..Default::default() };
         assert!(!r.step(5.0, l) && !r.step(5.2, l));
         assert!(r.step(5.31, l));
     }

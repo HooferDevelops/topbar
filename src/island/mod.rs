@@ -576,11 +576,12 @@ impl Island {
     }
 }
 
+pub const HEADER_HEIGHT: f32 = 30.0 + 12.0;
+
 /// Standard panel header: back button and title. Cuts it from `r` and returns the space
 /// right of the title for actions.
 pub fn header(ui: &mut Ui, r: &mut Rect, title: &str) -> Rect {
-    let mut h = r.cut_top(30.0);
-    r.cut_top(12.0);
+    let mut h = r.cut_top(HEADER_HEIGHT).cut_top(30.0);
     let b = h.cut_left(28.0).center(28.0, 28.0);
     if ui.icon_button("header-back", b.offset(-6.0, 0.0), icons::CHEVRON_LEFT, 12.0, white(0.7)).clicked {
         ui.input.keys.push(Key { vk: vk::ESC, ctrl: false, shift: false, alt: false });

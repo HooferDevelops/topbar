@@ -6,6 +6,21 @@ pub struct Key {
     pub alt: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pan {
+    pub start: (f32, f32),
+    /// Vertical travel this frame, in logical units.
+    pub dy: f32,
+    pub swipe_up: bool,
+}
+
+impl Pan {
+    /// Only a completed stroke counts. A short swipe can run out of room at the bezel.
+    pub fn upward(dx: f32, dy: f32, end_y: f32) -> bool {
+        -dy >= dx.abs() && (dy <= -16.0 || (dy <= -8.0 && end_y <= 4.0))
+    }
+}
+
 /// Input for the current frame, in logical units.
 #[derive(Default, Debug)]
 pub struct Input {
@@ -17,6 +32,7 @@ pub struct Input {
     pub double: bool,
     /// Wheel notches, positive = away from the user.
     pub wheel: f32,
+    pub pan: Option<Pan>,
     pub keys: Vec<Key>,
     /// Typed characters.
     pub text: String,
@@ -32,6 +48,7 @@ impl Input {
         self.released = [false; 3];
         self.double = false;
         self.wheel = 0.0;
+        self.pan = None;
         self.keys.clear();
         self.text.clear();
     }

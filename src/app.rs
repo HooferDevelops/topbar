@@ -4,7 +4,7 @@ use crate::config::Style;
 use crate::gfx::shape::Glass;
 use crate::gfx::target::Surface;
 use crate::gfx::{Gfx, Image, Shape};
-use crate::island::Island;
+use crate::island::{self, Island};
 use crate::state::{Request, State};
 use crate::ui::*;
 use anyhow::Result;
@@ -27,6 +27,7 @@ pub struct App {
 /// Requests the platform layer has to carry out.
 pub enum Outside {
     DragFiles(Vec<std::path::PathBuf>),
+    Dismiss,
     Restart,
     Quit,
 }
@@ -160,6 +161,15 @@ impl App {
                 Cmd::Restart => out.push(Outside::Restart),
                 Cmd::Quit => out.push(Outside::Quit),
             }
+        }
+        if let Some((x, y)) = ui.swipe_up()
+            && !ui.input.drag_over
+            && (self.bar.targets().any(|r| r.contains(x, y)) || self.island.targets(s).any(|(r, _)| r.contains(x, y) && y < r.y + island::PAD + island::HEADER_HEIGHT))
+        {
+            self.island.close_popover(ui);
+            self.island.close(ui, s);
+            s.edit_bar = false;
+            out.push(Outside::Dismiss);
         }
         ui.end_frame();
         let secs = s.now.second() as f64 + s.now.nanosecond().min(999_999_999) as f64 / 1e9;

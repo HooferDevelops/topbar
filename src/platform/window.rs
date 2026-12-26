@@ -1,5 +1,7 @@
-//! Two stacked windows: a click-through one that shows pixels, and an invisible one whose region
-//! matches the pills and panels, which receives input.
+//! A click-through view and an invisible input window shaped like the pills and panels.
+//! On touchscreens a narrow strip receives gestures while the bar is hidden.
+mod touch;
+
 use super::capture::{self, Capture};
 use super::reveal::{self, Cover, Look, Reveal};
 use super::{appbar, dragdrop, hotkey, taskbar};
@@ -26,15 +28,27 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForMonitor;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::Touch::GESTURENOTIFYSTRUCT;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+struct Button {
+    index: usize,
+    down: bool,
+    double: bool,
+    /// Touch taps can arrive along with a mouse leave before the next frame.
+    touch: Option<(i32, i32)>,
+}
+
 /// Things the window procedures record for the loop.
 #[derive(Default)]
 struct Pending {
-    /// Mouse buttons in order: (button, down, double).
-    buttons: std::collections::VecDeque<(usize, bool, bool)>,
+    buttons: std::collections::VecDeque<Button>,
+    swipe: touch::Swipe,
+    edge_swipe: bool,
+    pan: touch::PanTracker,
+    touched: bool,
     mouse: Option<(i32, i32)>,
     moved: bool,
     wheel: f32,
@@ -81,10 +95,13 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         let (x, y) = point();
         let mut pt = POINT { x, y };
         let _ = unsafe { ClientToScreen(h, &mut pt) };
+        let touch = touch::from_touch();
         P.with_borrow_mut(|p| {
-            p.mouse = Some((pt.x, pt.y));
+            let at = (pt.x, pt.y);
+            p.touched |= touch;
+            p.mouse = (!touch || down).then_some(at);
             p.moved = true;
-            p.buttons.push_back((b, down, dbl));
+            p.buttons.push_back(Button { index: b, down, double: dbl, touch: touch.then_some(at) });
         });
         unsafe {
             if down {
@@ -133,6 +150,14 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => return button(2, true, false),
         WM_MBUTTONUP => return button(2, false, false),
         WM_MOUSEWHEEL => P.with_borrow_mut(|p| p.wheel += (wp.0 >> 16) as i16 as f32 / 120.0),
+        WM_GESTURENOTIFY => P.with_borrow_mut(|p| {
+            p.touched = true;
+            if let Some(notice) = unsafe { (lp.0 as *const GESTURENOTIFYSTRUCT).as_ref() } {
+                p.pan.begin(notice);
+            }
+        }),
+        WM_GESTURE if touch::gesture(lp) => return LRESULT(0),
+        WM_CANCELMODE => P.with_borrow_mut(|p| p.pan = Default::default()),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let (ctrl, shift, alt) = mods();
@@ -153,6 +178,7 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }),
         WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 => P.with_borrow_mut(|p| p.deactivated = true),
         WM_HOTKEY => P.with_borrow_mut(|p| p.hotkey = Some(wp.0)),
+        WM_DEVICECHANGE => P.with_borrow_mut(|p| p.relayout = true),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => P.with_borrow_mut(|p| p.relayout |= m != WM_SETTINGCHANGE || wp.0 == SPI_SETWORKAREA.0 as usize),
         WM_CLOSE | WM_DESTROY => {
             P.with_borrow_mut(|p| p.quit = true);
@@ -211,6 +237,7 @@ fn monitor(index: usize) -> Monitor {
 struct Shell {
     view: HWND,
     input: HWND,
+    edge: touch::Edge,
     app: App,
     target: WindowTarget,
     mon: Monitor,
@@ -297,6 +324,7 @@ pub fn run() -> Result<()> {
     let rx = bus::init();
     let view = create(w!("TopbarView"), Some(view_proc), WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
     let input = create(super::class(), Some(input_proc), WINDOW_EX_STYLE(0))?;
+    touch::enable_pan(input);
     unsafe {
         SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
         for (a, b) in
@@ -318,6 +346,7 @@ pub fn run() -> Result<()> {
     let mut sh = Shell {
         view,
         input,
+        edge: touch::Edge::default(),
         app: App::new(gfx, state),
         target,
         mon,
@@ -395,6 +424,7 @@ impl Shell {
             let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
         }
         self.region.clear();
+        self.touch_edge();
         self.glass();
         self.dirty = true;
     }
@@ -434,23 +464,31 @@ impl Shell {
         }
     }
 
+    fn touch_edge(&mut self) {
+        let enabled = !self.reveal.shown() && self.cfg.touch_reveal && reveal::allows_overlay(self.cover);
+        self.edge.position(self.mon.rect, self.mon.dpi, enabled);
+    }
+
     /// Decides whether the bar is on the screen. True if it has to be asked again soon.
     fn visibility(&mut self, t: f64) -> bool {
-        let away = match self.cfg.show {
-            Show::Always => self.cfg.hide_in_fullscreen && self.cover == Cover::Fullscreen,
-            Show::Auto => self.cover != Cover::Desktop,
-            Show::Hover => true,
-        };
+        let away = self.reveal.away(&self.cfg, self.cover);
         let i = &self.app.ui.input;
+        // A late release from the input window must not bring back a dismissed bar.
+        let (touched, edge_swipe) = P.with_borrow_mut(|p| (std::mem::take(&mut p.touched), std::mem::take(&mut p.edge_swipe) || p.swipe.held(Instant::now())));
+        if away && ((touched && self.reveal.accepts_hover()) || (edge_swipe && self.cfg.touch_reveal && reveal::allows_overlay(self.cover))) {
+            self.reveal.touch(t, touch::duration());
+        }
         let busy = self.app.s.request.is_some() || self.app.wants_focus() || i.drag_over || (self.reveal.shown() && i.down.contains(&true));
-        let mut look = Look { away, edge: false, needed: busy || (self.cover != Cover::Fullscreen && self.app.urgent()), cover: self.cover };
+        let mut look = Look { away, edge: false, needed: busy, urgent: self.cover != Cover::Fullscreen && self.app.urgent(), cover: self.cover };
         if away && !look.needed {
             let (o, k) = (self.app.s.screen.origin, self.scale);
-            if let Some((x, y)) = reveal::pointer().map(|p| ((p.0 - o.0) as f32 / k, (p.1 - o.1) as f32 / k)) {
+            let cursor = reveal::pointer();
+            self.edge.pass_mouse(cursor);
+            if let Some((x, y)) = cursor.map(|p| ((p.0 - o.0) as f32 / k, (p.1 - o.1) as f32 / k)) {
                 let p = self.app.place();
                 let inside = x >= p.x - 30.0 && x < p.right() + 30.0;
                 let edge = inside && (0.0..1.0 / k).contains(&y);
-                let over = self.reveal.shown() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.region.iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
+                let over = self.reveal.accepts_hover() && y >= 0.0 && (inside && y < p.bottom() + 10.0 || self.region.iter().any(|(r, _)| r.inset(-10.0).contains(x, y)));
                 if (edge || over) && reveal::asks(self.cover) {
                     look.edge = edge;
                     look.needed = over;
@@ -460,6 +498,7 @@ impl Shell {
         let was = self.reveal.shown();
         let on = self.reveal.step(t, look);
         if on != was {
+            self.touch_edge();
             unsafe {
                 // Nothing on its way out takes clicks.
                 let _ = ShowWindow(self.input, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -598,12 +637,17 @@ impl Shell {
     fn feed(&mut self) {
         let hot = P.with_borrow_mut(|p| {
             let i: &mut Input = &mut self.app.ui.input;
+            let o = self.app.s.screen.origin;
+            let k = self.scale;
+            let logical = |(x, y): (i32, i32)| ((x - o.0) as f32 / k, ((y - o.1) as f32 / k).max(bar::TOP + 2.0));
             if p.moved {
                 p.moved = false;
-                let o = self.app.s.screen.origin;
-                let (k, min_y) = (self.scale, bar::TOP + 2.0);
-                i.mouse = p.mouse.map(|(x, y)| ((x - o.0) as f32 / k, ((y - o.1) as f32 / k).max(min_y)));
+                i.mouse = p.mouse.map(logical);
                 i.drag_over = p.drag_over;
+                self.dirty = true;
+            }
+            if let Some(pan) = p.pan.take(o, k, self.mon.dpi) {
+                i.pan = Some(pan);
                 self.dirty = true;
             }
             let (ctrl, shift, _) = mods();
@@ -617,14 +661,18 @@ impl Shell {
                 i.text.push_str(&std::mem::take(&mut p.text));
                 self.dirty = true;
             }
-            if let Some((b, down, dbl)) = p.buttons.pop_front() {
-                i.down[b] = down;
-                if down {
-                    i.pressed[b] = true
-                } else {
-                    i.released[b] = true
+            if let Some(button) = p.buttons.pop_front() {
+                if let Some(at) = button.touch {
+                    i.mouse = Some(logical(at));
+                    p.moved = true;
                 }
-                i.double = dbl;
+                i.down[button.index] = button.down;
+                if button.down {
+                    i.pressed[button.index] = true
+                } else {
+                    i.released[button.index] = true
+                }
+                i.double = button.double;
                 self.dirty = true;
             }
             if let Some(o) = p.open.take() {
@@ -683,6 +731,9 @@ impl Shell {
                 if old.hide_taskbar != self.cfg.hide_taskbar {
                     taskbar::apply(self.cfg.hide_taskbar);
                 }
+                if old.touch_reveal != self.cfg.touch_reveal {
+                    self.touch_edge();
+                }
                 if old.autostart != self.cfg.autostart {
                     super::autostart::apply(self.cfg.autostart);
                 }
@@ -714,6 +765,7 @@ impl Shell {
                 let was_full = self.cover == Cover::Fullscreen;
                 self.cover = cover;
                 if was_full != (cover == Cover::Fullscreen) {
+                    self.touch_edge();
                     self.glass();
                     self.dirty = true;
                 }
@@ -764,6 +816,7 @@ impl Shell {
                     match o {
                         Outside::Quit => return Ok(false),
                         Outside::Restart => return Ok(true),
+                        Outside::Dismiss => self.reveal.dismiss(self.app.urgent()),
                         Outside::DragFiles(f) => {
                             dragdrop::drag_out(&f);
                             self.app.ui.input.down = [false; 3];

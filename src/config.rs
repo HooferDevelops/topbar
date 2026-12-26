@@ -47,6 +47,8 @@ pub struct Config {
     /// Monitor index, 0 = primary.
     pub monitor: usize,
     pub show: Show,
+    /// Swipe down or hold at the top of a touchscreen to show a hidden bar.
+    pub touch_reveal: bool,
     /// Keep maximised windows below the bar. Only with `Show::Always`.
     pub reserve_space: bool,
     pub hide_taskbar: bool,
@@ -80,7 +82,7 @@ pub enum Show {
     #[default]
     Auto,
     Always,
-    /// Only for the pointer.
+    /// Hidden until requested.
     Hover,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -184,6 +186,7 @@ impl Default for Config {
             week_start: 0,
             monitor: 0,
             show: Show::Auto,
+            touch_reveal: true,
             reserve_space: true,
             hide_taskbar: false,
             hide_in_fullscreen: true,

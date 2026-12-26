@@ -691,6 +691,9 @@ impl SettingsView {
                 switch(ui, r, "Reserve space", c.reserve_space, |c, on| c.reserve_space = on);
                 switch(ui, r, "Hide in fullscreen", c.hide_in_fullscreen, |c, on| c.hide_in_fullscreen = on);
             }
+            if c.show != Show::Always || c.hide_in_fullscreen {
+                switch(ui, r, "Swipe or hold at top edge", c.touch_reveal, |c, on| c.touch_reveal = on);
+            }
         });
         self.card(ui, a, "windows", |_, ui, r| {
             switch(ui, r, "Hide Windows taskbar", c.hide_taskbar, |c, on| c.hide_taskbar = on);

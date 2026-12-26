@@ -35,8 +35,8 @@ impl Ui {
         q.clicked
     }
     pub fn toggle(&mut self, id: impl Hash, r: Rect, on: &mut bool) -> bool {
+        let q = self.interact(&id, r.right_center(r.w.min(48.0), r.h.min(44.0)));
         let r = r.right_center(38.0, 22.0);
-        let q = self.interact(&id, r);
         if q.clicked {
             *on = !*on;
         }
