@@ -49,6 +49,10 @@ export function github(executable, repo) {
             if (!automatic) args.push('--env', environment);
             run(args, key, 'Could not upload the signing secret. The encrypted backup is safe. Rerun setup to resume.');
         },
+        putEnvironmentSecret(name, environment, value) {
+            run(['secret', 'set', name, '--repo', 'github.com/' + repo, '--env', environment], value,
+                'Could not set ' + name + ' in ' + environment + '. Retry the migration.');
+        },
     };
 }
 
@@ -83,7 +87,7 @@ function missingRules(api, userId) {
     });
 }
 
-function list(api, path, property) {
+export function list(api, path, property) {
     return api(path + '?per_page=100', 'GET', null, true).flatMap(page => {
         requireThat(Array.isArray(page[property]), 'Unexpected response for ' + path);
         return page[property];
@@ -116,13 +120,14 @@ function variables(api) {
     return Object.fromEntries(vars.filter(v => [hostVar, keyVar, ownerVar].includes(v.name)).map(v => [v.name, v.value]));
 }
 
-function checkPrivateAccess(api, user) {
+export function checkPrivateAccess(api, user, allowedKeyId = null) {
     const pages = path => api(path + '?per_page=100', 'GET', null, true).flat();
     const writers = pages('/collaborators').filter(c => c.permissions?.push !== false);
     requireThat(writers.length === 1 && writers[0].id === user.id && writers[0].permissions?.admin,
         'Automatic signing requires the signed-in administrator to be the only repository writer. Review access before using this mode.');
     requireThat(pages('/invitations').length === 0, 'Review outstanding repository invitations before enabling automatic signing.');
-    requireThat(pages('/keys').every(k => k.read_only === true), 'A deploy key can write to this repository. Automatic signing was stopped.');
+    requireThat(pages('/keys').every(k => k.read_only === true || (allowedKeyId && k.id === allowedKeyId)),
+        'A deploy key can write to this repository. Automatic signing was stopped.');
 }
 
 function signingScope(api, automatic) {
@@ -135,7 +140,7 @@ function signingScope(api, automatic) {
     return inspectEnvironment(api);
 }
 
-function contents(api, file, sha) {
+export function contents(api, file, sha) {
     const data = api('/contents/' + file + '?ref=' + sha);
     requireThat(data.encoding === 'base64', 'Cannot read ' + file + ' from main.');
     return Buffer.from(data.content, 'base64').toString('utf8').replaceAll('\r\n', '\n');
@@ -195,7 +200,7 @@ function inspect(api, repo, host, home, profile, automatic) {
     return { plan, vars, rules, backup, env, user };
 }
 
-function signingKey(backup, password, newKey) {
+export function signingKey(backup, password, newKey) {
     requireThat(password.length >= 16, 'Use a backup password of at least 16 characters.');
     if (newKey) {
         const { privateKey } = generateKeyPairSync('ed25519');

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { configure } from './setup.mjs';
+import { migrate } from './public.mjs';
 
 const tool = name => fileURLToPath(new URL(name + '.mjs', import.meta.url));
 
@@ -97,9 +98,11 @@ test('independent verification rejects a different tag, key or binary', t => {
     const key = run('generate', 'test.key').trim().split('=')[1];
     env.TOPBAR_SIGNING_KEY = readFileSync(join(cwd, 'test.key'), 'utf8');
     env.TOPBAR_UPDATE_KEY = '0'.repeat(64);
+    assert.throws(() => run('check-key'));
     writeFileSync(join(cwd, 'topbar.exe'), 'test build');
     assert.throws(() => run('sign', '.', 'v1.0.2'));
     env.TOPBAR_UPDATE_KEY = key;
+    assert.match(run('check-key'), /matches/);
     run('sign', '.', 'v1.0.2');
     delete env.TOPBAR_SIGNING_KEY;
     run('verify', '.', 'v1.0.2');
@@ -152,7 +155,7 @@ function fakeSetup(t) {
             if (path === '/actions/secrets') return [{ secrets: db.repoSecrets ?? [] }];
             if (path === '/actions/variables') return [{ variables: db.vars }];
             if (path === '/rulesets') return [db.rules];
-            if (path.startsWith('/rulesets/')) return db.rules[Number(path.split('/').pop())];
+            if (path.startsWith('/rulesets/')) return db.rules.find(item => item.id === Number(path.split('/').pop()));
             if (path.startsWith('/git/matching-refs/')) return db.tags;
             if (path === '/actions/workflows/build.yml/runs') {
                 return { workflow_runs: [{ id: 123, event: 'push', head_sha: db.sha, head_branch: 'main', conclusion: db.build }] };
@@ -176,7 +179,7 @@ function fakeSetup(t) {
         },
     };
     const run = (step, options = {}) => configure(client, { ...input, step, ...options });
-    return { db, input, run };
+    return { db, input, run, client };
 }
 
 test('setup is repeatable and only an explicit release creates a tag', t => {
@@ -283,4 +286,110 @@ test('automatic signing rejects public repos, other writers, invitations and wri
     db.keys = [{ read_only: false }];
     assert.throws(() => run('plan'), /deploy key/);
     assert.deepEqual(db.writes, []);
+});
+
+function migrationFixture(t) {
+    const { db, input, run, client } = fakeSetup(t);
+    input.automatic = true;
+    input.expected = run('plan').identity;
+    run('apply');
+    input.automatic = false;
+    db.writes = [];
+    db.publicEnvs = {};
+    db.keys = [];
+    db.jobs = ['public-sign', 'public-deploy'].map(name => ({ name, conclusion: 'success' }));
+    const secrets = {};
+    const api = (url, method = 'GET', body, pages) => {
+        const path = url.split('?')[0];
+        if (path === '') return { ...client.api(''), owner: { type: 'User', id: 7 } };
+        if (path === '/git/ref/heads/topbar-deploy') return { object: { sha: 'b'.repeat(40) } };
+        if (path === '/actions/secrets/TOPBAR_AUTO_SIGNING_KEY' && method === 'DELETE') {
+            db.writes.push(path);
+            db.repoSecrets = [];
+            return;
+        }
+        if (path === '/actions/permissions/workflow') return { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false };
+        if (path === '/actions/permissions/fork-pr-contributor-approval') {
+            if (method === 'PUT') db.approval = body;
+            return db.approval ?? {};
+        }
+        if (path === '/rulesets' && method === 'POST') {
+            const item = { ...body, id: db.rules.length + 1 };
+            db.rules.push(item);
+            return item;
+        }
+        if (path === '/environments') return [{ environments: Object.keys(db.publicEnvs).map(name => ({ name })) }];
+        if (path.startsWith('/environments/')) {
+            const [, , name, sub] = path.split('/');
+            if (method === 'PUT') db.publicEnvs[name] = { ...body, policies: [] };
+            const env = db.publicEnvs[name];
+            if (!sub) return env;
+            if (sub === 'secrets') return [{ secrets: Object.keys(secrets[name] ?? {}).map(name => ({ name })) }];
+            if (sub === 'variables') return [{ variables: [] }];
+            if (sub === 'deployment-branch-policies') {
+                if (method === 'POST') env.policies.push(body);
+                return [{ branch_policies: env.policies }];
+            }
+        }
+        if (path === '/keys' && method === 'POST') {
+            db.keys.push({ ...body, id: 1234 });
+            return;
+        }
+        if (path === '/actions/workflows/build.yml/dispatches') {
+            assert.deepEqual(body, { ref: 'main', inputs: { verify_public: true } });
+            return { workflow_run_id: 567 };
+        }
+        if (path === '/actions/runs/567') return { head_sha: db.sha, head_branch: 'main', actor: { id: 7 },
+            path: '.github/workflows/build.yml', event: 'workflow_dispatch', conclusion: 'success' };
+        if (path === '/actions/runs/567/jobs') return [{ jobs: db.jobs }];
+        if (path === '/actions/variables/TOPBAR_PUBLIC_READY') return db.vars.find(v => v.name === 'TOPBAR_PUBLIC_READY');
+        return client.api(url, method, body, pages);
+    };
+    const putEnvironmentSecret = (secret, target, value) => {
+        assert.equal(db.rules.length, 3);
+        assert.deepEqual(db.publicEnvs[target].policies, [{ name: 'main', type: 'branch' }]);
+        (secrets[target] ??= {})[secret] = value;
+    };
+    const step = (step, opts = {}) => migrate({ api, putEnvironmentSecret }, { ...input, step, ...opts });
+    input.expected = step('plan').identity;
+    return { step, db, secrets };
+}
+
+test('public migration validates the original key before retiring the private-mode secret', t => {
+    const { db, step } = migrationFixture(t);
+    assert.throws(() => step('prepare', { password: 'incorrect backup password' }), /Cannot unlock/);
+    const variable = db.vars.find(v => v.name === 'TOPBAR_UPDATE_KEY');
+    variable.value = 'c'.repeat(64);
+    assert.throws(() => step('prepare', { expected: step('plan').identity }), /does not match/);
+    assert.deepEqual(db.writes, []);
+    assert.equal(db.repoSecrets.length, 1);
+});
+
+test('public migration preserves signing identity, isolates deploy access and requires both checks', t => {
+    const { step, db, secrets } = migrationFixture(t);
+    assert.equal(step('prepare').private, true);
+    assert.deepEqual(db.repoSecrets, []);
+    assert.throws(() => step('activate'), /changing visibility/);
+    db.public = true;
+    const { runId } = step('activate');
+    assert.equal(secrets['topbar-public-release'].TOPBAR_SIGNING_KEY, db.secret);
+    assert.deepEqual(Object.keys(secrets['topbar-public-publish']), ['TOPBAR_DEPLOY_SSH']);
+    assert.equal(db.keys.length, 1);
+    assert.match(db.keys[0].key, /^ssh-rsa /);
+    assert.equal(db.rules[1].bypass_actors[0].actor_type, 'User');
+    assert.equal(db.rules[2].bypass_actors[0].actor_type, 'DeployKey');
+    assert.equal(db.approval.approval_policy, 'all_external_contributors');
+    db.jobs[1].conclusion = 'skipped';
+    assert.throws(() => step('finish', { runId }), /Both credential/);
+    assert(!db.vars.some(v => v.name === 'TOPBAR_PUBLIC_READY'));
+    db.jobs[1].conclusion = 'success';
+    assert.equal(step('finish', { runId }).ready, true);
+    step('activate');
+    assert.equal(db.keys.length, 1);
+    db.publicEnvs['topbar-public-release'].policies.push({ name: 'main', type: 'tag' });
+    assert.throws(() => step('activate'), /deployment policies/);
+    db.publicEnvs['topbar-public-release'].policies.pop();
+    db.rules[1].bypass_actors.push({ actor_type: 'DeployKey' });
+    assert.throws(() => step('activate'), /Unexpected protections/);
+    assert.equal(db.tags.length, 0);
 });

@@ -4,6 +4,13 @@
 
 A top bar for Windows that can stand in for the taskbar: status pills on both sides, and an island in the middle that opens into panels. Written in Rust on Direct2D and DirectComposition, without a web view.
 
+![Topbar with the launcher calculating 18% of 240](assets/screenshots/launcher.png)
+
+<p align="center">
+  <img src="assets/screenshots/quick-settings.png" width="48%" alt="Quick settings and per-app audio controls">
+  <img src="assets/screenshots/weather.png" width="48%" alt="Hourly weather conditions and the weekly forecast">
+</p>
+
 ## Build
 
 You need current stable [Rust](https://rustup.rs) and the MSVC build tools ("Desktop development with C++").

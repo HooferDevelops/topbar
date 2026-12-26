@@ -14,6 +14,12 @@ function publicHex(key) {
     return Buffer.from(jwk.x, 'base64url').toString('hex');
 }
 
+function signingKey() {
+    const key = createPrivateKey({ key: Buffer.from(process.env.TOPBAR_SIGNING_KEY, 'base64'), format: 'der', type: 'pkcs8' });
+    assert.equal(publicHex(key), process.env.TOPBAR_UPDATE_KEY, 'Signing key does not match the key embedded in Topbar');
+    return key;
+}
+
 function describe(version, issued) {
     assert.match(version, /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/);
     assert(version.split('.').every(n => Number(n) <= 65535));
@@ -41,7 +47,10 @@ function check(hex, version) {
     console.log('Verified Topbar', version, 'SHA-256', release.sha256);
 }
 
-if (command === 'generate') {
+if (command === 'check-key') {
+    signingKey();
+    console.log('Signing key matches the release public key.');
+} else if (command === 'generate') {
     const { privateKey } = generateKeyPairSync('ed25519');
     const secret = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
     writeFileSync(dir, secret, { flag: 'wx', mode: 0o600 });
@@ -57,9 +66,7 @@ if (command === 'generate') {
     assert.match(tag, /^v\d+\.\d+\.\d+$/);
     const publicKey = process.env.TOPBAR_UPDATE_KEY;
     if (command === 'sign') {
-        const key = createPrivateKey({ key: Buffer.from(process.env.TOPBAR_SIGNING_KEY, 'base64'), format: 'der', type: 'pkcs8' });
-        assert.equal(publicHex(key), publicKey, 'Signing key does not match the key embedded in Topbar');
-        publish(key, tag.slice(1));
+        publish(signingKey(), tag.slice(1));
     } else {
         assert.equal(command, 'verify');
     }

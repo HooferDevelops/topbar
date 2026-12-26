@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      verify_public:
+        description: Verify public release credentials without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,13 +24,19 @@ env:
 
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_public
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
       auto: ${{ steps.release.outputs.auto }}
       tag: ${{ steps.release.outputs.tag }}
     env:
-      AUTO_RELEASE: ${{ vars.TOPBAR_AUTO_OWNER_ID != '' && github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.actor_id == vars.TOPBAR_AUTO_OWNER_ID && github.triggering_actor == github.actor }}
+      AUTO_RELEASE: >-
+        ${{ vars.TOPBAR_AUTO_OWNER_ID != '' && github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        github.actor_id == vars.TOPBAR_AUTO_OWNER_ID && github.triggering_actor == github.actor &&
+        (github.event.repository.private || (vars.TOPBAR_PUBLIC_READY == 'true' &&
+        github.ref_protected && github.repository_owner_id == github.actor_id)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +68,7 @@ jobs:
           if ($env:AUTO_RELEASE -eq 'true' -and $env:BEFORE_SHA -match '^[a-f0-9]{40}$' -and $env:BEFORE_SHA -notmatch '^0+$' -and (git branch -r --list origin/topbar-deploy)) {
             $files = git diff --no-renames --name-only $env:BEFORE_SHA HEAD
             if ($LASTEXITCODE) { throw 'Cannot determine changed files' }
-            if ($files -and !($files -cnotmatch '^(deploy/|\.github/workflows/build\.yml$)')) {
+            if ($files -and !($files -cnotmatch '^(deploy/|\.github/workflows/build\.yml$|README\.md$|assets/screenshots/[^/]+\.png$)')) {
               $deployed = git show refs/remotes/origin/topbar-deploy:compose.yaml
               if ($LASTEXITCODE) { throw 'Cannot read the deployed stack' }
               if ($deployed[0] -ceq "# Topbar v$version") {
@@ -154,7 +165,9 @@ jobs:
 
   auto:
     if: >-
-      needs.windows.outputs.auto == 'true' && github.event.repository.private &&
+      needs.windows.outputs.auto == 'true' &&
+      (github.event.repository.private || (vars.TOPBAR_PUBLIC_READY == 'true' &&
+      github.ref_protected && github.repository_owner_id == github.actor_id)) &&
       github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.actor_id == vars.TOPBAR_AUTO_OWNER_ID && github.triggering_actor == github.actor
     needs: windows
@@ -172,13 +185,13 @@ jobs:
         id: version
         run: node deploy/advance.mjs "$RELEASE_TAG" --auto >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.version.outputs.release
+        if: github.event.repository.private && steps.version.outputs.release
         with:
           name: topbar
           path: public
           digest-mismatch: error
       - name: Sign release metadata
-        if: steps.version.outputs.release
+        if: github.event.repository.private && steps.version.outputs.release
         env:
           TOPBAR_SIGNING_KEY: ${{ secrets.TOPBAR_AUTO_SIGNING_KEY }}
           TOPBAR_UPDATE_KEY: ${{ vars.TOPBAR_UPDATE_KEY }}
@@ -186,7 +199,54 @@ jobs:
           node deploy/release.mjs sign public "$RELEASE_TAG"
           sha256sum public/topbar.exe >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.version.outputs.release
+        if: github.event.repository.private && steps.version.outputs.release
+        with:
+          name: signed-update
+          retention-days: 7
+          path: |
+            public/latest.json
+            public/topbar.exe
+          if-no-files-found: error
+
+  public-sign:
+    needs: auto
+    if: >-
+      !cancelled() && !github.event.repository.private &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == github.repository_owner_id && github.actor_id == vars.TOPBAR_AUTO_OWNER_ID &&
+      github.triggering_actor == github.actor &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      ((inputs.verify_public && github.event_name == 'workflow_dispatch') ||
+      (vars.TOPBAR_PUBLIC_READY == 'true' && needs.auto.result == 'success' && needs.auto.outputs.release != ''))
+    environment: topbar-public-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.verify_public }}
+        with:
+          name: topbar
+          path: public
+          digest-mismatch: error
+      - name: Verify the existing key or sign the release
+        env:
+          TOPBAR_SIGNING_KEY: ${{ secrets.TOPBAR_SIGNING_KEY }}
+          TOPBAR_UPDATE_KEY: ${{ vars.TOPBAR_UPDATE_KEY }}
+          RELEASE_TAG: ${{ needs.auto.outputs.release }}
+          CHECK_ONLY: ${{ inputs.verify_public }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHECK_ONLY" == true ]]; then
+            node deploy/release.mjs check-key
+          else
+            node deploy/release.mjs sign public "$RELEASE_TAG"
+            sha256sum public/topbar.exe >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.verify_public }}
         with:
           name: signed-update
           retention-days: 7
@@ -196,10 +256,13 @@ jobs:
           if-no-files-found: error
 
   image:
-    needs: [sign, auto]
+    needs: [sign, auto, public-sign]
     if: >-
-      !cancelled() && (needs.sign.result == 'success' ||
-      (needs.auto.result == 'success' && (needs.auto.outputs.release != '' || needs.auto.outputs.refresh != '')))
+      !cancelled() && !inputs.verify_public &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (needs.sign.result == 'success' || (needs.auto.result == 'success' &&
+      (needs.auto.outputs.refresh != '' || (needs.auto.outputs.release != '' &&
+      (github.event.repository.private || needs.public-sign.result == 'success')))))
     env:
       RELEASE_TAG: ${{ needs.auto.outputs.tag || github.ref_name }}
       PINNED_IMAGE: ${{ needs.auto.outputs.refresh }}
@@ -275,7 +338,7 @@ jobs:
 
   deploy:
     needs: image
-    if: ${{ !cancelled() && needs.image.result == 'success' }}
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event.repository.private || vars.TOPBAR_AUTO_OWNER_ID == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -292,5 +355,45 @@ jobs:
           if [[ -n "$REFRESH" ]]; then
             node deploy/advance.mjs "$RELEASE_TAG" "$IMAGE" --refresh
           else
+            node deploy/advance.mjs "$RELEASE_TAG" "$IMAGE"
+          fi
+
+  public-deploy:
+    needs: image
+    if: >-
+      !cancelled() && !github.event.repository.private &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == github.repository_owner_id && github.actor_id == vars.TOPBAR_AUTO_OWNER_ID &&
+      github.triggering_actor == github.actor &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      ((inputs.verify_public && github.event_name == 'workflow_dispatch') ||
+      (vars.TOPBAR_PUBLIC_READY == 'true' && needs.image.result == 'success'))
+    environment: topbar-public-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.TOPBAR_DEPLOY_SSH }}
+          ssh-strict: true
+      - name: Verify deploy access or update the pinned stack
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          RELEASE_TAG: ${{ needs.image.outputs.tag }}
+          REFRESH: ${{ needs.image.outputs.refresh }}
+          CHECK_ONLY: ${{ inputs.verify_public }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHECK_ONLY" == true ]]; then
+            remote=$(git remote get-url origin)
+            test "${remote%.git}" = "git@github.com:$GITHUB_REPOSITORY"
+            git fetch --no-tags origin refs/heads/topbar-deploy
+            git push --dry-run origin FETCH_HEAD:refs/heads/topbar-deploy
+          elif [[ -n "$REFRESH" ]]; then
+            node deploy/advance.mjs "$RELEASE_TAG" "$IMAGE" --refresh
+          else
+            test -n "$IMAGE"
             node deploy/advance.mjs "$RELEASE_TAG" "$IMAGE"
           fi

@@ -5,6 +5,8 @@
 .EXAMPLE
     .\deploy\setup.ps1 -Free
 .EXAMPLE
+    .\deploy\setup.ps1 -Public
+.EXAMPLE
     .\deploy\setup.ps1
 .EXAMPLE
     .\deploy\setup.ps1 -Repository owner/topbar -UpdateHost updates.example.org -PlanOnly
@@ -14,10 +16,12 @@ param(
     [string]$Repository,
     [string]$UpdateHost,
     [switch]$Free,
+    [switch]$Public,
     [switch]$PlanOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Free -and $Public) { throw 'Use -Public by itself to migrate an existing automatic signing setup.' }
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 $helper = Join-Path $PSScriptRoot 'setup.mjs'
 $root = Split-Path -Parent $PSScriptRoot
@@ -47,6 +51,18 @@ function Read-TopbarPassphrase([string]$Label) {
     $secure = Read-Host $Label -AsSecureString
     try { [System.Net.NetworkCredential]::new('', $secure).Password }
     finally { $secure.Dispose() }
+}
+
+function Invoke-TopbarMigration([string]$Step, [string]$Expected = '-', [string]$RunId = '-') {
+    $inputText = ''
+    if ($Step -in 'prepare', 'activate') {
+        $inputText = [System.Net.NetworkCredential]::new('', $backupPassword).Password
+    }
+    try {
+        $reply = $inputText | & $node (Join-Path $PSScriptRoot 'public.mjs') $Step $gh $Repository $Expected $RunId
+        if ($LASTEXITCODE -ne 0) { throw 'Migration paused. Correct the issue above and rerun setup.ps1 -Public. Keep the original backup.' }
+        $reply | ConvertFrom-Json
+    } finally { $inputText = $null }
 }
 
 if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'Run setup.ps1 from the full Topbar deploy folder.' }
@@ -86,6 +102,38 @@ if (-not $Repository -and (Get-TopbarProgram 'git')) {
 if (-not $Repository) { $Repository = Read-Host 'GitHub repository (owner/repo or GitHub URL)' }
 $Repository = ($Repository.Trim() -replace '^https://github\.com/', '') -replace '(\.git)?/?$', ''
 if (-not $Repository) { throw 'A GitHub repository is required.' }
+if ($Public) {
+    $plan = Invoke-TopbarMigration 'plan'
+    Write-Host "Repository  https://github.com/$Repository at $($plan.sha.Substring(0,12))"
+    Write-Host "Backup      $($plan.backup)"
+    Write-Host "Public key  $($plan.pub)"
+    Write-Host 'After validating this backup, setup removes the private-mode repository secret.'
+    Write-Host 'You control repository visibility. Publishing exposes source history and Actions logs.'
+    Write-Host 'Setup restricts main to you, and topbar-deploy to deploy keys. It creates one SSH write key for publishing.'
+    Write-Host 'It restricts both environments to main and requires approval for outside fork workflows.'
+    Write-Host 'Automatic releases resume after the two credential checks pass. No release is published by this command.'
+    if ($PlanOnly) { Write-Host 'Read-only migration check complete.'; return }
+    if (-not (Confirm-TopbarStep 'Do you have an offline backup and want to proceed with this migration?')) { return }
+    $backupPassword = Read-Host 'Existing signing backup password' -AsSecureString
+    try {
+        Write-Host 'Checking your backup against the existing public key...'
+        $prepared = Invoke-TopbarMigration 'prepare' $plan.identity
+        if ($prepared.private) {
+            Write-Host 'Backup verified. The old repository secret is absent. Keep this window open.'
+            Write-Host "In https://github.com/$Repository/settings choose Danger Zone > Change visibility > Public."
+            Write-Host 'If you decide to stay private, stop here and rerun setup.ps1 -Free with the same hostname and password.'
+            [void](Read-Host 'Press Enter once GitHub shows Public')
+        }
+        Write-Host 'Configuring branch protection, environments and deployment credentials...'
+        $verification = Invoke-TopbarMigration 'activate' $plan.identity
+    } finally { $backupPassword.Dispose() }
+    Write-Host "Checking credentials at https://github.com/$Repository/actions/runs/$($verification.runId)"
+    & $gh run watch $verification.runId --repo "github.com/$Repository" --exit-status --interval 10
+    if ($LASTEXITCODE) { throw 'Verification failed. Check the run and rerun setup.ps1 -Public.' }
+    $verified = Invoke-TopbarMigration 'finish' $plan.identity $verification.runId
+    if ($verified.ready) { Write-Host 'Public automatic releases enabled. Push a higher version to main as usual.' -ForegroundColor Green }
+    return
+}
 if (-not $UpdateHost) { $UpdateHost = Read-Host 'Update hostname (for example updates.yourdomain.com)' }
 $UpdateHost = ($UpdateHost.Trim().ToLowerInvariant() -replace '^https://', '').TrimEnd('/')
 if (-not $UpdateHost) { throw 'An update hostname is required.' }

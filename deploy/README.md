@@ -1,5 +1,25 @@
 # Signed Windows updates
 
+## Moving an existing automatic release to a public repo
+
+Start with the private repository, its original owner account, the local encrypted `auto-signing.pem` backup and its password. Keep an offline copy. Check the [visibility implications](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility), including history, old branches, workflow logs and retained artifacts. Review any installed apps with write access. Wait for current runs to finish and avoid pushing until setup completes.
+
+From your up-to-date checkout, run this command **before changing visibility**.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\setup.ps1 -Public
+```
+
+1. Confirm the repo, key and backup path. Enter the **existing** backup password locally. The script checks that the backup yields the public key your installations already trust. It never generates a replacement signing key. Add `-PlanOnly` for a read-only preview.
+2. After checking the key, the script removes the old repository-wide signing secret and pauses automatic releases. Leave the terminal open. **Only when prompted**, change visibility in GitHub under **Settings → General → Danger Zone → Change repository visibility**. Press Enter in the terminal after GitHub shows Public. GitHub Free requires public visibility to configure [environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) and [rulesets](https://docs.github.com/en/rest/repos/rules).
+3. Wait for both verification jobs and the success message. The jobs compare the signing key against the public key and check SSH access with a dry run. They do not publish an image, change the stack or require an app version bump. Once ready, push higher versions on `main` as usual. No local approval is required for subsequent releases.
+
+The owner is the only permitted writer to `main`. A separate [SSH deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys) writes `topbar-deploy`. GitHub grants that key repository write access, with branch rules limiting its use on protected branches. GitHub's deploy-key bypass applies to **all** deploy keys, so never add another writable deploy key. Both branches reject force pushes and deletion. Keep Portainer's Git credentials read-only.
+
+Only an owner-triggered run on protected `main` can use the two automatic release environments. The **public-sign** job gets `TOPBAR_SIGNING_KEY` from `topbar-public-release`. The **public-deploy** job gets `TOPBAR_DEPLOY_SSH` from `topbar-public-publish`. Outside fork workflows require maintainer approval, use a read-only token and skip release jobs. Review workflow and build changes before merging. Avoid running contributor code in a privileged workflow.
+
+If setup stops, correct the reported issue and rerun `-Public` from the same checkout. Public automatic releases stay off until verification succeeds and `TOPBAR_PUBLIC_READY` is set. The existing feed continues serving the last signed version. If you decide to remain private **before changing visibility**, rerun `-Free` with the original hostname and backup password. Never delete the backup or run key generation to resolve a migration error.
+
 ## Private repository on GitHub Free
 
 Use this mode if you are the only writer. **One setup confirmation enables automatic releases.** Only grant write access to trusted tools. Anyone who can edit a workflow can use its [repository secrets](https://docs.github.com/en/actions/reference/security/secure-use) and anyone who can change the Portainer Compose branch can deploy code to your server. Review installed GitHub Apps before starting. Use two-factor authentication and keep the repository private.
