@@ -39,17 +39,22 @@ impl Surface {
 }
 
 pub struct WindowTarget {
+    buffers: Buffers,
+    comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    /// None until the new chain has a frame ready to attach.
+    position: Option<(f32, f32)>,
+}
+
+struct Buffers {
     chain: IDXGISwapChain2,
     wait: HANDLE,
-    surface: Option<Surface>,
-    size: (u32, u32),
-    comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    surface: Surface,
 }
 
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
-impl WindowTarget {
-    pub fn new(g: &Gfx, hwnd: HWND, size: (u32, u32)) -> Result<Self> {
+impl Buffers {
+    fn new(g: &Gfx, size: (u32, u32)) -> Result<Self> {
         unsafe {
             let adapter = g.dxgi.GetAdapter()?;
             let factory: IDXGIFactory2 = adapter.GetParent()?;
@@ -73,58 +78,64 @@ impl WindowTarget {
                 )?
                 .cast()?;
             chain.SetMaximumFrameLatency(1)?;
+            let tex: ID3D11Texture2D = chain.GetBuffer(0)?;
+            let surface = Surface::new(g, &tex, size)?;
             let wait = chain.GetFrameLatencyWaitableObject();
-            let comp: IDCompositionDevice = DCompositionCreateDevice(&g.dxgi)?;
-            let target = comp.CreateTargetForHwnd(hwnd, true)?;
-            let visual = comp.CreateVisual()?;
-            visual.SetContent(&chain)?;
-            target.SetRoot(&visual)?;
-            comp.Commit()?;
-            Ok(WindowTarget { chain, wait, surface: None, size, comp: (comp, target, visual) })
+            Ok(Self { chain, wait, surface })
         }
-    }
-    pub fn size(&self) -> (u32, u32) {
-        self.size
-    }
-    pub fn resize(&mut self, size: (u32, u32)) -> Result<()> {
-        if size != self.size {
-            self.surface = None;
-            unsafe { self.chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, FLAGS)? };
-            self.size = size;
-        }
-        Ok(())
-    }
-    /// Blocks until the compositor is ready for another frame.
-    pub fn wait(&self) -> bool {
-        unsafe { WaitForSingleObject(self.wait, 100) == WAIT_OBJECT_0 }
-    }
-    pub fn surface(&mut self, g: &Gfx) -> Result<&Surface> {
-        if self.surface.is_none() {
-            let tex: ID3D11Texture2D = unsafe { self.chain.GetBuffer(0)? };
-            self.surface = Some(Surface::new(g, &tex, self.size)?);
-        }
-        Ok(self.surface.as_ref().unwrap())
-    }
-    /// Position of the surface inside the view window, in pixels.
-    pub fn offset(&self, (x, y): (f32, f32)) -> Result<()> {
-        unsafe {
-            self.comp.2.SetOffsetX2(x)?;
-            self.comp.2.SetOffsetY2(y)?;
-            self.comp.0.Commit()?;
-        }
-        Ok(())
-    }
-    pub fn present(&self) -> Result<()> {
-        unsafe { self.chain.Present(1, DXGI_PRESENT(0)).ok()? };
-        Ok(())
     }
 }
 
-impl Drop for WindowTarget {
+impl Drop for Buffers {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.wait);
         }
+    }
+}
+
+impl WindowTarget {
+    pub fn new(g: &Gfx, hwnd: HWND, size: (u32, u32)) -> Result<Self> {
+        unsafe {
+            let buffers = Buffers::new(g, size)?;
+            let comp: IDCompositionDevice = DCompositionCreateDevice(&g.dxgi)?;
+            let target = comp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = comp.CreateVisual()?;
+            target.SetRoot(&visual)?;
+            Ok(Self { buffers, comp: (comp, target, visual), position: None })
+        }
+    }
+    pub fn size(&self) -> (u32, u32) {
+        self.buffers.surface.size
+    }
+    /// Blocks until the compositor is ready for another frame.
+    pub fn wait(&self) -> bool {
+        unsafe { WaitForSingleObject(self.buffers.wait, 100) == WAIT_OBJECT_0 }
+    }
+    pub fn surface(&mut self, g: &Gfx, size: (u32, u32)) -> Result<&Surface> {
+        if size != self.size() {
+            // The visual keeps the previous chain at its old offset until present.
+            self.buffers = Buffers::new(g, size)?;
+            self.position = None;
+        }
+        Ok(&self.buffers.surface)
+    }
+    /// Commit the filled swapchain and its position together. Moving the old image
+    /// even one frame early makes a bottom or right bar jump when a panel opens.
+    pub fn present(&mut self, position: (f32, f32)) -> Result<()> {
+        unsafe {
+            self.buffers.chain.Present(1, DXGI_PRESENT(0)).ok()?;
+            if self.position != Some(position) {
+                if self.position.is_none() {
+                    self.comp.2.SetContent(&self.buffers.chain)?;
+                }
+                self.comp.2.SetOffsetX2(position.0)?;
+                self.comp.2.SetOffsetY2(position.1)?;
+                self.comp.0.Commit()?;
+                self.position = Some(position);
+            }
+        }
+        Ok(())
     }
 }
 

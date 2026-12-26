@@ -49,7 +49,7 @@ fn follow(s: &mut State) {
     }
 }
 /// Whole notches land on whole percents; touchpads send fractions.
-fn step(v: f32, wheel: f32) -> f32 {
+pub(super) fn step(v: f32, wheel: f32) -> f32 {
     let v = if wheel.abs() >= 1.0 { (v * 100.0).round() / 100.0 } else { v };
     (v + wheel * 0.02).clamp(0.0, 1.0)
 }
@@ -482,20 +482,7 @@ impl QuickView {
 
     fn sound(&mut self, ui: &mut Ui, card: Rect, outputs: &Block, mix: &Block, s: &mut State) {
         ui.card(card);
-        let mut r = rect(card.x, card.y, card.w, SLIDER).inset_xy(14.0, 0.0);
-        let b = r.cut_left(18.0);
-        let q = ui.interact("mute", b.center(30.0, 30.0));
-        ui.circle(b.cx(), b.cy(), 15.0, white(0.10 * q.hover_t));
-        let c = ui.theme.text;
-        volume_icon(ui, "vol", b, 16.0 * (1.0 - 0.1 * q.press_t), s.audio.volume, s.audio.muted, c);
-        if q.clicked {
-            toggle_mute(s);
-        }
-        let mut v = s.audio.volume;
-        let live = 1.0 - 0.6 * ui.toggle_t("silent", s.audio.muted);
-        if level(ui, "volume", r, &mut v, live) {
-            set_volume(s, v);
-        }
+        volume_control(ui, rect(card.x, card.y, card.w, SLIDER).inset_xy(14.0, 0.0), s);
 
         let mut y = card.y + SLIDER;
         let r = card.inset_xy(IN, 0.0);
@@ -674,6 +661,30 @@ fn switches(ui: &mut Ui, r: Rect, s: &mut State) {
     if s.audio.mic && switch(ui, s.audio.mic_muted, [icons::MIC, MIC_OFF], "Microphone", th.bad, white(0.95)) {
         s.audio.mic_muted = !s.audio.mic_muted;
         audio::CMD.send(AudioCmd::ToggleMic);
+    }
+}
+
+/// Default output, shared by Quick settings and the media player.
+pub(super) fn volume_control(ui: &mut Ui, mut r: Rect, s: &mut State) {
+    let compact = r.w < 160.0;
+    let b = r.cut_left(18.0);
+    let q = ui.interact("mute", b.center(30.0, 30.0));
+    ui.circle(b.cx(), b.cy(), 15.0, ui.theme.text.fade(0.10 * q.hover_t));
+    let size = if compact { 14.0 } else { 16.0 };
+    volume_icon(ui, "vol", b, size * (1.0 - 0.1 * q.press_t), s.audio.volume, s.audio.muted, ui.theme.text);
+    if q.clicked {
+        toggle_mute(s);
+    }
+    let mut v = s.audio.volume;
+    let live = 1.0 - 0.6 * ui.toggle_t("silent", s.audio.muted);
+    let changed = if compact {
+        r.cut_left(10.0);
+        dim(ui, live, |ui| ui.slider("volume", r, &mut v))
+    } else {
+        level(ui, "volume", r, &mut v, live)
+    };
+    if changed && !s.audio.devices.is_empty() {
+        set_volume(s, v);
     }
 }
 

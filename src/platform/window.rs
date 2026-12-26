@@ -243,8 +243,8 @@ struct Shell {
     mon: Monitor,
     /// Work area with our own reservation added back.
     bounds: RECT,
-    view_rect: RECT,
-    offset: (f32, f32),
+    /// Cropped drawing surface inside the fixed view window.
+    strip: RECT,
     scale: f32,
     region: Vec<(Rect, f32)>,
     reserved: bool,
@@ -312,6 +312,22 @@ fn surface_rect(bounds: RECT, edge: Edge, depth: f32, scale: f32, current: (u32,
 
 fn surface_size(r: RECT) -> (u32, u32) {
     ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+}
+
+fn crop_origin(bounds: RECT, strip: RECT) -> (f32, f32) {
+    ((strip.left - bounds.left) as f32, (strip.top - bounds.top) as f32)
+}
+
+fn surface_depth(app: &App) -> f32 {
+    let (edge, sc) = (app.s.cfg.edge, app.s.screen);
+    let full = edge.axes(sc.w, sc.h).1;
+    app.shapes()
+        .chain(app.island.targets(&app.s).map(|(r, _)| r))
+        .map(|r| {
+            let q = edge.orient(r);
+            if edge.far() { full - q.y } else { q.bottom() }
+        })
+        .fold(0.0, f32::max)
 }
 
 fn capture_mode(cfg: &config::Config, hidden: bool, cover: Cover, excluded: bool) -> capture::Mode {
@@ -382,8 +398,7 @@ pub fn run() -> Result<()> {
         app: App::new(gfx, state),
         target,
         bounds: mon.rect,
-        view_rect: RECT::default(),
-        offset: (0., 0.),
+        strip: initial,
         mon,
         scale,
         region: vec![],
@@ -459,8 +474,9 @@ impl Shell {
         sc.scale = self.scale;
         unsafe {
             let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            let _ = SetWindowPos(self.view, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+            for window in [self.view, self.input] {
+                let _ = SetWindowPos(window, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+            }
         }
         self.region.clear();
         self.touch_edge();
@@ -573,39 +589,19 @@ impl Shell {
     }
 
     /// Fit the swapchain to the strip in use and slide it toward the selected edge.
-    fn fit(&mut self, dt: f32) -> Result<()> {
+    fn fit(&mut self, dt: f32) -> (f32, f32) {
         let edge = self.cfg.edge;
-        let sc = self.app.s.screen;
-        let full = edge.axes(sc.w, sc.h).1;
-        let depth = self
-            .app
-            .shapes()
-            .chain(self.app.island.targets(&self.app.s).map(|(r, _)| r))
-            .map(|r| {
-                let q = edge.orient(r);
-                if edge.far() { full - q.y } else { q.bottom() }
-            })
-            .fold(0.0, f32::max);
-        let r = surface_rect(self.bounds, edge, depth, self.scale, surface_size(self.view_rect));
-        if r != self.view_rect {
-            let (w, h) = surface_size(r);
-            unsafe {
-                SetWindowPos(self.view, None, r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE | SWP_NOZORDER)?;
-            }
-            self.target.resize((w, h))?;
-            self.view_rect = r;
-        }
+        let depth = surface_depth(&self.app);
+        self.strip = surface_rect(self.bounds, edge, depth, self.scale, surface_size(self.strip));
         let away = !self.reveal.shown();
         self.slide.step(away as u8 as f32, Spring { response: if away { 0.24 } else { 0.30 }, damping: 1.0 }, dt);
         self.dirty |= !self.slide.settled();
         let offset = edge.inward(-(self.slide.v * TRAVEL.max(depth + 38.0) * self.scale).round());
-        if offset != self.offset {
-            self.target.offset(offset)?;
-            self.offset = offset;
-        }
-        self.app.crop = ((r.left - self.bounds.left) as f32, (r.top - self.bounds.top) as f32);
-        self.app.glass_origin = ((r.left - self.mon.rect.left) as f32 + offset.0, (r.top - self.mon.rect.top) as f32 + offset.1);
-        Ok(())
+        self.app.crop = crop_origin(self.bounds, self.strip);
+        let position = (self.app.crop.0 + offset.0, self.app.crop.1 + offset.1);
+        let origin = crop_origin(self.mon.rect, self.bounds);
+        self.app.glass_origin = (origin.0 + position.0, origin.1 + position.1);
+        position
     }
 
     fn frame(&mut self) -> Result<Vec<Outside>> {
@@ -614,10 +610,10 @@ impl Shell {
         self.last = now;
         self.app.s.now = chrono::Local::now();
         self.app.layout(surface_size(self.bounds).0, self.scale, dt);
-        self.fit(dt)?;
-        let sf = self.target.surface(&self.app.ui)?;
+        let position = self.fit(dt);
+        let sf = self.target.surface(&self.app.ui, surface_size(self.strip))?;
         let out = self.app.paint(sf, None)?;
-        self.target.present()?;
+        self.target.present(position)?;
         self.update_region();
         if let Some(c) = &self.capture {
             // Glass also shows a little of what is around it.
@@ -792,7 +788,7 @@ impl Shell {
             if changed {
                 let old = std::mem::replace(&mut self.cfg, self.app.s.cfg.clone());
                 if old.edge.vertical() != self.cfg.edge.vertical() {
-                    self.view_rect = RECT::default();
+                    self.strip = RECT::default();
                 }
                 if (old.monitor, old.scale, old.edge, reserves(&old)) != (self.cfg.monitor, self.cfg.scale, self.cfg.edge, reserves(&self.cfg)) {
                     self.relayout();
@@ -926,7 +922,6 @@ impl Shell {
                 self.app.ui.replace_gfx(g);
                 self.capture = None;
                 self.glass();
-                self.target.offset(self.offset)?;
                 self.dirty = true;
                 return Ok(());
             }
@@ -988,6 +983,45 @@ mod tests {
             assert!(first.is_some());
         }
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs a Windows desktop with DirectComposition"]
+    fn native_panel_resizes_keep_the_far_edge_fixed() -> Result<()> {
+        let view = create(w!("TopbarTestView"), Some(view_proc), WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)?;
+        let run = || -> Result<()> {
+            unsafe {
+                SetLayeredWindowAttributes(view, COLORREF(0), 255, LWA_ALPHA)?;
+                SetWindowPos(view, None, 0, 0, 1280, 720, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            }
+            let bounds = RECT { right: 1280, bottom: 720, ..Default::default() };
+            let mut app = App::new(Gfx::new("")?, State::demo(Default::default()));
+            app.s.screen.h = 720.;
+            let mut target = WindowTarget::new(&app.ui, view, (1280, 104))?;
+            for edge in [Edge::Bottom, Edge::Right] {
+                std::sync::Arc::make_mut(&mut app.s.cfg).edge = edge;
+                let mut strip = RECT::default();
+                for request in [None, Some(Request::Open(Panel::Media)), Some(Request::Open(Panel::Settings)), Some(Request::Close)] {
+                    let open = matches!(request, Some(Request::Open(_)));
+                    app.s.request = request;
+                    for _ in 0..12 {
+                        app.layout(1280, 1., 0.05);
+                        strip = surface_rect(bounds, edge, surface_depth(&app), 1., surface_size(strip));
+                        app.crop = crop_origin(bounds, strip);
+                        let surface = target.surface(&app.ui, surface_size(strip))?;
+                        app.paint(surface, None)?;
+                        target.present(app.crop)?;
+                        let (w, h) = target.size();
+                        assert_eq!((app.crop.0 + w as f32, app.crop.1 + h as f32), (1280., 720.));
+                    }
+                    assert_eq!(edge.axes(target.size().0 as f32, target.size().1 as f32).1 > TRAVEL, open);
+                }
+            }
+            Ok(())
+        };
+        let result = run();
+        unsafe { DestroyWindow(view)? };
+        result
     }
 
     #[test]

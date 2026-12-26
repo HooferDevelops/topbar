@@ -48,6 +48,8 @@ Use **Center on** to keep the **Island**, the **Whole bar** or a particular pill
 | `Up` `Down` `Enter` | Move through lists and menus |
 | `Ctrl+Enter` in the launcher | Run as administrator |
 
+While media is playing, drag the slider beside the track title or scroll over it to change Windows output volume. Click the speaker to mute. Click the waveform on any edge to open the larger slider. In that popup or the Media panel, use `Up` and `Down` to adjust volume or `M` to mute.
+
 On a touchscreen, start at the selected edge, away from the mouse pointer. A short swipe inward works at any speed. Lift your finger, then tap a control. The bar stays visible for at least five seconds and follows longer Windows notification timeouts. Each touch gives you more time.
 
 Swipe back toward the edge to dismiss the bar immediately. In **Auto** mode this also works on a clear desktop when touch reveal is enabled. In **Always** mode the panels close and the bar stays visible, except when set to hide in fullscreen. Swipes that start in a scrollable list keep scrolling that list.

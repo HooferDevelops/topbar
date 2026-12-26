@@ -1,4 +1,4 @@
-use super::{Compact, Glow, PAD, View};
+use super::{Compact, Glow, PAD, View, quick};
 use crate::gfx::{Image, Layer, T, icons};
 use crate::services::media::{self, MediaCmd};
 use crate::state::State;
@@ -171,7 +171,7 @@ impl Compact for MediaCompact {
         let a = if side { r.center(32.0, 32.0).offset(0.0, -11.0) } else { q.cut_left(28.0).center(28.0, 28.0) };
         let radius = if side { 11.0 } else { 8.0 };
         cover(ui, a, radius, s, live);
-        let hit = ui.interact("art", a.inset(-4.0));
+        let hit = ui.interact("art", a.inset(if side { -3.0 } else { -4.0 }));
         if hit.hover_t > 0.0 {
             ui.fill(a, radius, black(0.55 * hit.hover_t));
             let size = a.w * (0.5 - 0.06 * hit.press_t);
@@ -184,19 +184,36 @@ impl Compact for MediaCompact {
         if !s.media.playing
             && let Some(t) = self.last.get()
         {
-            if hit.hovered {
+            if ui.enabled() && ui.input.mouse.is_some_and(|(x, y)| r.contains(x, y)) {
                 self.last.set(Some(s.time));
             }
             ui.repaint_after(t + GRACE - s.time + 0.01);
         }
         let (_, ch, h) = tint(ui, s).to_oklch();
-        let b = if side { r.center(18.5, 15.0).offset(0.0, 18.0) } else { q.cut_right(24.0).left_center(18.5, 15.0) };
+        let b = if side { r.center(18.5, 15.0).offset(0.0, 20.0) } else { q.cut_right(24.0).left_center(18.5, 15.0) };
+        let sound = !s.audio.devices.is_empty();
+        if sound {
+            let button = if side { b.center(36.0, 24.0) } else { b.center(30.0, 28.0) };
+            let hit = ui.interact("levels", button);
+            ui.fill(button, 12.0, ui.theme.text.fade(0.10 * hit.hover_t + 0.06 * hit.press_t));
+            if hit.clicked {
+                let anchor = if side { button.center(r.w, button.h) } else { button.center(button.w, r.h) };
+                ui.cmd(Cmd::Popover(anchor, Box::new(Volume)));
+            }
+            if hit.hovered && ui.input.wheel != 0.0 {
+                quick::nudge_volume(ui, s);
+            }
+        }
         bars(ui, b, s, Color::from_oklch(0.68, ch.clamp(0.05, 0.13), h));
         if side {
             return;
         }
         q.cut_left(10.0);
         q.cut_right(12.0);
+        if sound && q.w >= 164.0 {
+            quick::volume_control(ui, q.cut_right(100.0), s);
+            q.cut_right(14.0);
+        }
         if q.w < 32.0 {
             return;
         }
@@ -214,6 +231,32 @@ impl Compact for MediaCompact {
 }
 
 // ---- controls ----
+
+struct Volume;
+
+impl View for Volume {
+    fn size(&mut self, _ui: &mut Ui, _s: &State) -> (f32, f32) {
+        (240.0, 48.0)
+    }
+    fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
+        if s.audio.devices.is_empty() {
+            ui.cmd(Cmd::ClosePopover);
+            return;
+        }
+        volume_keys(ui, s);
+        quick::volume_control(ui, r.inset_xy(16.0, 4.0), s);
+    }
+}
+
+fn volume_keys(ui: &mut Ui, s: &mut State) {
+    if ui.key(b'M' as u16) {
+        quick::toggle_mute(s);
+    }
+    let delta = ui.key(vk::UP) as i8 - ui.key(vk::DOWN) as i8;
+    if delta != 0 {
+        quick::set_volume(s, quick::step(s.audio.volume, delta as f32));
+    }
+}
 
 /// Pause turning into play as `playing` goes from 1 to 0.
 fn play_glyph(ui: &mut Ui, r: Rect, playing: f32, c: Color) {
@@ -365,13 +408,15 @@ pub fn row(ui: &mut Ui, r: Rect, s: &mut State) {
 // ---- panel ----
 
 const ART: f32 = 240.0;
+const VOLUME_H: f32 = 36.0;
 
 #[derive(Default)]
 pub struct MediaView {
     tint: Option<Color>,
-    /// Heights of the artist and progress lines, which some players leave out.
+    /// Animated heights of the optional rows.
     artist_h: f32,
     time_h: f32,
+    volume_h: f32,
 }
 
 impl View for MediaView {
@@ -383,13 +428,15 @@ impl View for MediaView {
         self.tint = Some(tint(ui, s));
         self.artist_h = ui.spring("artist-h", if s.media.artist.is_empty() { 0.0 } else { 22.0 }, Spring::SNAPPY).max(0.0);
         self.time_h = ui.spring("time-h", if s.media.duration > 0.0 { 32.0 } else { 0.0 }, Spring::SNAPPY).max(0.0);
-        (380.0, 432.0 + self.artist_h + self.time_h)
+        self.volume_h = VOLUME_H * ui.toggle_t("volume-row", !s.audio.devices.is_empty());
+        (380.0, self.height())
     }
     fn glow(&self, _s: &State) -> Option<Glow> {
         self.tint.map(|c| (c.alpha(0.38), (0.5, 0.36), 330.0))
     }
     fn ui(&mut self, ui: &mut Ui, r: Rect, s: &mut State) {
         let live = live(ui);
+        let size = (ART + r.h - self.height()).clamp(0.0, ART);
         let mut r = r.inset(PAD);
         let head = super::header(ui, &mut r, "Media");
         if !s.media.active {
@@ -401,9 +448,9 @@ impl View for MediaView {
         self.keys(ui, s);
 
         let on = ui.spring("on", s.media.playing as u8 as f32, Spring::SNAPPY);
-        let slot = r.cut_top(ART).center(ART, ART);
+        let slot = r.cut_top(size).center(size, size);
         let z = lerp(0.92, 1.0, on);
-        let art = slot.center(ART * z, ART * z);
+        let art = slot.center(size * z, size * z);
         if let Some(img) = &s.media.art {
             ui.layer(Layer { blur: 26.0, opacity: 0.35 + 0.25 * on.clamp(0.0, 1.0), offset: (0.0, 8.0), ..Default::default() }, |ui| ui.image(img, art, 20.0, 1.0));
         }
@@ -428,10 +475,20 @@ impl View for MediaView {
         let line = r.cut_top(56.0);
         transport(ui, (line.cx(), line.cy()), 64.0, 52.0, 30.0, s);
         self.modes(ui, line, s);
+        if !s.audio.devices.is_empty() {
+            volume_keys(ui, s);
+            ui.layer(Layer { opacity: self.volume_h / VOLUME_H, ..Default::default() }, |ui| {
+                quick::volume_control(ui, r.cut_top(self.volume_h).inset_xy(10.0, 0.0), s);
+            });
+        }
     }
 }
 
 impl MediaView {
+    fn height(&self) -> f32 {
+        432.0 + self.artist_h + self.time_h + self.volume_h
+    }
+
     fn keys(&mut self, ui: &mut Ui, s: &mut State) {
         let t = s.media.pos(s.time);
         let cmd = if ui.key(vk::SPACE) {
@@ -492,5 +549,53 @@ fn sessions(ui: &mut Ui, r: Rect, s: &mut State) {
     if ui.segmented("sessions", r.right_center(w, 28.0), &items, &mut i) {
         media::send(s, MediaCmd::Session(i));
         ui.repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::Config;
+    use crate::gfx::{Gfx, target::TextureTarget};
+
+    #[test]
+    fn compact_volume_drag_wheel_and_mute_leave_playback_alone() -> anyhow::Result<()> {
+        let gfx = Gfx::new("")?;
+        let target = TextureTarget::new(&gfx, (800, 540))?;
+        let cfg = Config { left: vec![], right: vec![], ..Default::default() };
+        let mut s = State::demo(cfg.into());
+        s.screen.h = 540.0;
+        let mut app = App::new(gfx, s);
+        let frame = |app: &mut App| app.frame(&target.surface, 1.0, 1.0 / 60.0, None);
+        frame(&mut app)?;
+        let r = app.island.targets(&app.s).next().unwrap().0;
+        let track = *app.ui.hit_rects().find(|q| q.w == 72.0 && q.cy() == r.cy()).unwrap();
+        let press = |app: &mut App, x: f32, down: bool| {
+            let input = &mut app.ui.input;
+            input.mouse = Some((x, r.cy()));
+            input.down[0] = down;
+            input.pressed[0] = down;
+            input.released[0] = !down;
+            frame(app)
+        };
+        press(&mut app, track.cx(), true)?;
+        assert_eq!(app.s.audio.volume, 0.5);
+        app.ui.input.mouse = Some((track.right() + 40.0, r.cy()));
+        frame(&mut app)?;
+        assert_eq!(app.s.audio.volume, 1.0);
+        press(&mut app, track.cx(), false)?;
+        let speaker = track.x - 19.0;
+        press(&mut app, speaker, true)?;
+        press(&mut app, speaker, false)?;
+        assert!(app.s.audio.muted);
+        app.ui.input.mouse = Some((track.cx(), r.cy()));
+        app.ui.input.wheel = -2.0;
+        frame(&mut app)?;
+        assert_eq!(app.s.audio.volume, 0.96);
+        assert!(!app.s.audio.muted);
+        assert!(app.s.media.playing);
+        assert!(!app.wants_focus());
+        Ok(())
     }
 }
