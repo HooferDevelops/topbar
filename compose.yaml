@@ -11,5 +11,10 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
     pids_limit: 32
     mem_limit: 64m
-    ports:
-      - "127.0.0.1:${TOPBAR_PORT:-8787}:8080"
+    networks:
+      - topbar
+
+networks:
+  topbar:
+    external: true
+    name: topbar-updates_default
