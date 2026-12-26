@@ -1,8 +1,8 @@
 # Topbar
 
-A top bar for Windows that can stand in for the taskbar: status pills on both sides, and an island in the middle that opens into panels. Written in Rust on Direct2D and DirectComposition, without a web view.
+**[Download Topbar for Windows 11 (x64)](https://win-topbar.hoofer.dev/topbar.exe)**
 
-For Windows 11.
+A top bar for Windows that can stand in for the taskbar: status pills on both sides, and an island in the middle that opens into panels. Written in Rust on Direct2D and DirectComposition, without a web view.
 
 ## Build
 
