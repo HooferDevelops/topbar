@@ -12,7 +12,7 @@ Use this mode if you are the only writer. **One setup confirmation enables autom
    ```
 
 3. Sign in when prompted. Enter your dedicated hostname, check the owner and repository, confirm automatic publication and save the backup password in your password manager. Keep an offline copy of `%LOCALAPPDATA%\TopbarRelease\<repository-id>\auto-signing.pem`. Add `-PlanOnly` for a read-only preview when GitHub CLI is already signed in.
-4. Send only the contents of `target\topbar-dot.txt` to Dot. Supply credentials directly in Portainer when needed. For Cloudflare Tunnel, point the hostname at `http://127.0.0.1:8787` on the remote server or `http://updates:8080` if cloudflared shares the stack's private container network. The two download URLs will be accessible to anyone who can reach them. Your GitHub source stays private.
+4. Send only the contents of `target\topbar-dot.txt` to Dot. Supply credentials directly in Portainer when needed. For Cloudflare Tunnel, connect the cloudflared container to `topbar-updates_default` and point the hostname at `http://updates:8080`. The two download URLs will be accessible to anyone who can reach them. Your GitHub source stays private.
 5. For the first installation, extract `topbar.exe` from the **signed-update** artifact and compare `Get-FileHash .\topbar.exe` with the SHA-256 in the **auto** job summary. Install it once in a private, writable folder. Existing copies built without the host and public key require this first manual upgrade.
 
 ### Subsequent releases
@@ -37,7 +37,7 @@ The wizard checks the repository's writers, pending invitations and deploy keys 
    ```
 
 3. Enter the hostname. Check the account, repository, version and commit shown. Approve setup and enter a strong, unique password of at least 16 characters twice. Save it in your password manager. Keep a separate offline copy of the encrypted signing key at the path the wizard prints. Approve the release tag once the `main` build passes.
-4. Give Dot **only the contents of `target\topbar-dot.txt`**. It includes the repository, version, public key and remote Portainer instructions. You handle login, credentials and the Cloudflare Tunnel. For `cloudflared` running directly on the remote server, route the hostname to `http://127.0.0.1:8787`. In a container, attach it to the stack's private network and route to `http://updates:8080`. Configure the two paths for direct downloads without interactive login. Anyone who can reach them can download the app. Nginx sends [no-transform](https://developers.cloudflare.com/speed/optimization/content/compression/) to prevent changes in transit.
+4. Give Dot **only the contents of `target\topbar-dot.txt`**. It includes the repository, version, public key and remote Portainer instructions. You handle login, credentials and the Cloudflare Tunnel. Attach the `cloudflared` container to `topbar-updates_default` and route the hostname to `http://updates:8080`. Configure the two paths for direct downloads without interactive login. Anyone who can reach them can download the app. Nginx sends [no-transform](https://developers.cloudflare.com/speed/optimization/content/compression/) to prevent changes in transit.
 5. For your first installation, extract `topbar.exe` from **signed-update** in the tag's Actions run. Compare `Get-FileHash .\topbar.exe` with the SHA-256 in the signing job summary before launching. That build has the update host and public key embedded. See [verification and installation](#4-verify-and-install) for checking a download from your own server.
 
 ### What the wizard changes
@@ -66,7 +66,7 @@ The [workflow](../.github/workflows/build.yml) tests branch pushes and pull requ
 
 Choose a stable hostname that you control, such as `updates.example.com`. The app uses HTTPS on port 443. Anyone who can reach that host can download the two update files, even with a private GitHub repository. Use private DNS and a trusted HTTPS certificate on a restricted network if only your devices should reach them.
 
-The stack assumes a Linux amd64 Docker Standalone server with a bridge network named `topbar-updates_default`. The GitHub smoke test uses a temporary network on the runner and checks both loopback and service-name access. No local Docker commands are required.
+The stack assumes a Linux amd64 Docker Standalone server with a bridge network named `topbar-updates_default`. The GitHub smoke test uses a temporary network on the runner and verifies service-name access from a second container and checks that no host ports are published. No local Docker commands are required.
 
 For the manual protected-tag instructions below, check that your GitHub plan supports [environment secrets](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) and [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). GitHub Free supports these controls on public repositories. For a private Free repository use the automatic mode above.
 
@@ -183,7 +183,7 @@ Check the four jobs in Actions. The first successful run creates the package and
 
 In **Networks**, reuse `topbar-updates_default` on the remote server. For a fresh installation only, create a bridge network with this name before deploying. The stack declares it as [external](https://docs.docker.com/compose/how-tos/networking/#use-an-existing-external-network), so Compose attaches `updates` on each deployment and leaves the network in place when the stack is removed. If the network is missing, deployment fails.
 
-For a containerized Cloudflare Tunnel, verify both containers appear on that network and route the hostname to `http://updates:8080`. Keep the network in cloudflared's own stack definition as well if you recreate the tunnel container. Preserve its other networks. A host process can use `http://127.0.0.1:8787`. Test `/latest.json` through the tunnel since the container health check alone only tests loopback.
+For a containerized Cloudflare Tunnel, verify both containers appear on that network and route the hostname to `http://updates:8080`. Keep the network in cloudflared's own stack definition as well if you recreate the tunnel container. Preserve its other networks. The stack publishes no port on the server. If a previous deployment failed to bind port 8787, leave the existing listener alone and pull the new Compose revision from `topbar-deploy`. Test `/latest.json` through the tunnel since the container health check alone only tests loopback.
 
 Select the remote Docker Standalone environment in Portainer. There are two independent permissions. Skip each credential if its resource is public.
 
@@ -199,15 +199,15 @@ In [Stacks → Add stack → Repository](https://docs.portainer.io/user/docker/s
 | Reference | `refs/heads/topbar-deploy` |
 | Compose path | `compose.yaml` |
 | GitOps updates | Polling, for example every 5 minutes |
-| Optional stack variable | `TOPBAR_PORT` defaults to `8787` |
+| Stack variables | None |
 
 Keep TLS verification enabled. Click **Deploy the stack** and confirm the `updates` container becomes healthy. The generated file already includes the image digest, so leave `TOPBAR_IMAGE` unset. There is no build context, host volume, Docker socket or signing key. The container runs unprivileged with a read-only filesystem and a small temporary filesystem. [Portainer checks the branch commit](https://docs.portainer.io/faqs/troubleshooting/stacks-deployments-and-updates/how-do-automatic-updates-for-stacks-applications-work) to detect a release.
 
-Point the hostname's DNS record at the HTTPS reverse proxy. Route it to `127.0.0.1:8787` for a host proxy. Use a valid certificate for the configured host on port 443. Serve the two paths directly with no redirects, login page, compression, response rewriting or caching. Keep the Portainer management interface private. For a host running Caddy, a minimal site block is
+Route the hostname to `http://updates:8080` from a proxy container on the shared network. Use a valid certificate for the configured host on port 443. Serve the two paths directly with no redirects, login page, compression, response rewriting or caching. Keep the Portainer management interface private. For a Caddy container on the shared network, a minimal site block is
 
 ```caddyfile
 updates.example.com {
-    reverse_proxy 127.0.0.1:8787
+    reverse_proxy updates:8080
 }
 ```
 

@@ -46,7 +46,8 @@ test('only a new version with a pinned image can advance the stack', t => {
     assert.throws(() => advance('v1.0.0-beta', image));
     const compose = git('--git-dir=origin.git', 'show', 'topbar-deploy:compose.yaml');
     assert(compose.startsWith('# Topbar v0.10.0'));
-    assert(compose.includes('image: ' + image) && compose.includes('127.0.0.1:'));
+    assert(compose.includes('image: ' + image));
+    assert.doesNotMatch(compose, /^\s*ports:|8787|TOPBAR_PORT/m);
     assert.match(compose, /^    networks:\n      - topbar\n\nnetworks:\n  topbar:\n    external: true\n    name: topbar-updates_default$/m);
     assert(!compose.includes('TOPBAR_IMAGE'));
 });
@@ -59,7 +60,7 @@ test('a network change refreshes the current stack once without changing the sig
     git('init', '--bare', 'origin.git');
     git('init');
     git('remote', 'add', 'origin', join(cwd, 'origin.git'));
-    writeFileSync(join(cwd, 'compose.yaml'), '# Topbar ' + tag + '\nservices:\n  updates:\n    image: ' + image + '\n');
+    writeFileSync(join(cwd, 'compose.yaml'), '# Topbar ' + tag + '\nservices:\n  updates:\n    image: ' + image + '\n    ports:\n      - "127.0.0.1:8787:8080"\n');
     git('add', 'compose.yaml');
     git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-m', 'Previous deployment');
     git('push', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/topbar-deploy');
@@ -84,6 +85,7 @@ test('a network change refreshes the current stack once without changing the sig
     assert(deployed.startsWith('# Topbar v0.1.0\n'));
     assert(deployed.includes('image: ' + image));
     assert(deployed.includes('name: topbar-updates_default'));
+    assert.doesNotMatch(deployed, /^\s*ports:|8787|TOPBAR_PORT/m);
     assert.equal(git('--git-dir=origin.git', 'rev-parse', 'topbar-deploy^'), sha);
     assert.equal(run(tag, '--auto'), '');
 });

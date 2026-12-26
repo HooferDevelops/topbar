@@ -37,6 +37,7 @@ jobs:
         env:
           TOPBAR_UPDATE_HOST: ${{ vars.TOPBAR_UPDATE_HOST }}
           TOPBAR_UPDATE_KEY: ${{ vars.TOPBAR_UPDATE_KEY }}
+          BEFORE_SHA: ${{ github.event.before }}
         if: github.ref_type == 'tag' || env.AUTO_RELEASE == 'true'
         run: |
           if ($env:AUTO_RELEASE -ne 'true' -and $env:GITHUB_REF_PROTECTED -ne 'true') { throw 'Protect release tags with a GitHub ruleset' }
@@ -53,8 +54,20 @@ jobs:
           "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
           "tag=v$version" >> $env:GITHUB_OUTPUT
           "auto=$env:AUTO_RELEASE" >> $env:GITHUB_OUTPUT
+          if ($env:AUTO_RELEASE -eq 'true' -and $env:BEFORE_SHA -match '^[a-f0-9]{40}$' -and $env:BEFORE_SHA -notmatch '^0+$' -and (git branch -r --list origin/topbar-deploy)) {
+            $files = git diff --no-renames --name-only $env:BEFORE_SHA HEAD
+            if ($LASTEXITCODE) { throw 'Cannot determine changed files' }
+            if ($files -and !($files -cnotmatch '^(deploy/|\.github/workflows/build\.yml$)')) {
+              $deployed = git show refs/remotes/origin/topbar-deploy:compose.yaml
+              if ($LASTEXITCODE) { throw 'Cannot read the deployed stack' }
+              if ($deployed[0] -ceq "# Topbar v$version") {
+                "compose_only=true" >> $env:GITHUB_OUTPUT
+              }
+            }
+          }
 
       - name: Rust
+        if: steps.release.outputs.compose_only != 'true'
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
@@ -71,15 +84,18 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ env.rust }}-
 
       - name: Format
+        if: steps.release.outputs.compose_only != 'true'
         run: cargo fmt --check
 
       - name: Clippy
+        if: steps.release.outputs.compose_only != 'true'
         run: cargo clippy --locked --all-targets -- -D warnings -A clippy::style -A clippy::complexity
 
       - name: Test signing and deployment in a temporary Git repository
         run: node --test deploy/test.mjs
 
       - name: Test
+        if: steps.release.outputs.compose_only != 'true'
         run: |
           $env:TOPBAR_TEST_FEED = Join-Path $env:RUNNER_TEMP 'test-update'
           node deploy/release.mjs fixture $env:TOPBAR_TEST_FEED
@@ -87,10 +103,11 @@ jobs:
           cargo test --locked
 
       - name: Build
+        if: steps.release.outputs.compose_only != 'true'
         run: cargo build --locked --release
 
       - name: Check Windows release metadata
-        if: github.ref_type == 'tag' || env.AUTO_RELEASE == 'true'
+        if: github.ref_type == 'tag' || (env.AUTO_RELEASE == 'true' && steps.release.outputs.compose_only != 'true')
         run: |
           $file = (Get-Item target/release/topbar.exe).VersionInfo
           if ($file.ProductName -cne 'Topbar' -or "v$($file.FileVersion)" -cne $env:RELEASE_TAG) {
@@ -98,6 +115,7 @@ jobs:
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.compose_only != 'true'
         with:
           name: topbar
           retention-days: 3
@@ -229,15 +247,18 @@ jobs:
           docker network create topbar-updates_default
           trap 'docker compose -f deploy/compose.yaml down; docker network rm topbar-updates_default' EXIT
           docker compose -f deploy/compose.yaml up -d --wait --wait-timeout 60
+          server=$(docker compose -f deploy/compose.yaml ps -q updates)
+          test -z "$(docker port "$server")"
+          address=$(docker inspect --format '{{(index .NetworkSettings.Networks "topbar-updates_default").IPAddress}}' "$server")
+          test -n "$address"
           for file in latest.json topbar.exe; do
-            curl --fail --silent --show-error "http://127.0.0.1:8787/$file" -o "$RUNNER_TEMP/$file"
             docker run --rm --network topbar-updates_default --entrypoint wget "$TOPBAR_IMAGE" \
-              -T 10 -q -O - "http://updates:8080/$file" | cmp - "$RUNNER_TEMP/$file"
+              -T 10 -q -O - "http://updates:8080/$file" > "$RUNNER_TEMP/$file"
             if [[ -z "$PINNED_IMAGE" ]]; then cmp "$RUNNER_TEMP/$file" "deploy/public/$file"; fi
           done
           node deploy/release.mjs verify "$RUNNER_TEMP" "$RELEASE_TAG"
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = 404
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/latest.json)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://$address:8080/")" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$address:8080/latest.json")" = 403
       - name: Push tested image to GHCR
         id: publish
         if: env.PINNED_IMAGE == ''

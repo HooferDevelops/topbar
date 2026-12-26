@@ -17,7 +17,7 @@ Do not request passwords, private keys, tokens or recovery codes in chat. Hand c
 ## 1. Prepare the repository
 
 1. Confirm the GitHub owner and repository. If it does not exist, offer to create an empty private repository with no initial files. Check that the plan supports active tag rulesets and environment secrets. If those controls are unavailable, tell me which one is missing and pause the release. Keep the repository private.
-2. Verify that the remote host is Linux amd64 Docker Standalone. Reuse the existing `topbar-updates_default` network. For a fresh install only, create that bridge network in Portainer if missing. Verify that both the `updates` service and a containerized `cloudflared` belong to that network after deployment. Use `http://updates:8080` from the tunnel container or `http://127.0.0.1:8787` for a host proxy. Never open port 8787 to the internet.
+2. Verify that the remote host is Linux amd64 Docker Standalone. Reuse the existing `topbar-updates_default` network. For a fresh install only, create that bridge network in Portainer if missing. Verify that both the `updates` service and a containerized `cloudflared` belong to that network after deployment. Use `http://updates:8080` from the tunnel container. Leave host ports unpublished.
 3. Ask me to push the reviewed source to `main` if it is missing. Another agent is editing my local checkout. Leave local Git files and all pushing to me. Check that `.github/workflows/build.yml`, `deploy/release.mjs`, `deploy/advance.mjs`, `deploy/compose.yaml` and `src/services/update.rs` exist on GitHub. Check that the main branch build succeeds.
 
 ## 2. Configure GitHub protections
@@ -52,9 +52,9 @@ Monitor **Actions → build** for that tag through **windows → sign → image 
 | Reference | `refs/heads/topbar-deploy` |
 | Compose path | `compose.yaml` |
 | GitOps | Polling every 5 minutes |
-| Stack variables | None by default. Only set `TOPBAR_PORT` if the host port must change. |
+| Stack variables | None. The service is reachable only through the shared Docker network. |
 
-3. After confirmation, deploy and check container health. Configure the dedicated hostname in DNS and the existing reverse proxy if I authorized those changes. For a host proxy, use HTTP to `127.0.0.1:8787` and HTTPS on public port 443. Keep the Portainer admin interface private. The update files are publicly downloadable, even if the GitHub repository is private. Avoid redirects, authentication pages, caching, compression and content rewriting on these two paths.
+3. After confirmation, deploy and check container health. Configure the dedicated hostname in DNS and the existing reverse proxy if I authorized those changes. Use HTTP to `updates:8080` on the shared network and HTTPS on public port 443. Keep the Portainer admin interface private. The update files are publicly downloadable, even if the GitHub repository is private. Avoid redirects, authentication pages, caching, compression and content rewriting on these two paths.
 
 ## 5. Verify and report
 
