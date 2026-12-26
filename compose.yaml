@@ -1,7 +1,7 @@
-# Topbar v0.1.0
+# Topbar v0.1.1
 services:
   updates:
-    image: ghcr.io/hooferdevelops/topbar-updates@sha256:69973b649d624f2d2ae2b6530cc3d6f15986e33be5009e8be163ae75ac39011c
+    image: ghcr.io/hooferdevelops/topbar-updates@sha256:535dea3b95c57615289a19560ed5af6a38550d739b8607465db3f70c064d26b9
     restart: unless-stopped
     user: "101:101"
     read_only: true
