@@ -132,7 +132,11 @@ jobs:
           $env:TOPBAR_TEST_FEED = Join-Path $env:RUNNER_TEMP 'test-update'
           node deploy/release.mjs fixture $env:TOPBAR_TEST_FEED
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --profile ci --locked
+          # Measure query latency without competing with the rendering and calculator stress tests.
+          $latency = 'services::search::tests::fast_enough'
+          cargo test --profile ci --locked -- --exact $latency --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --profile ci --locked -- --exact --skip $latency
 
       - name: Build
         if: matrix.task == 'build'
